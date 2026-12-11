@@ -2,6 +2,7 @@
 from datetime import datetime
 import html
 import re
+from zoneinfo import ZoneInfo
 import requests
 
 try:
@@ -11,6 +12,13 @@ try:
     _HAS_ST = True
 except Exception:
     _HAS_ST = False
+
+IST = ZoneInfo("Asia/Kolkata")
+
+
+def now_ist() -> datetime:
+    return datetime.now(IST).replace(tzinfo=None)
+
 
 BOT_TOKEN = ""
 DEFAULT_CHAT_ID = ""
@@ -99,7 +107,7 @@ def send_telegram_alert(message: str):
 
 
 def get_current_3m_bucket() -> str:
-    now = datetime.now()
+    now = now_ist()
     floored_minute = (now.minute // 3) * 3
     return now.replace(minute=floored_minute, second=0, microsecond=0).strftime(
         "%Y-%m-%d %H:%M"
