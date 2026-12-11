@@ -1,7 +1,19 @@
 # option_chain.py
 from datetime import date, datetime, timedelta
 import time
+from zoneinfo import ZoneInfo
 import pandas as pd
+
+IST = ZoneInfo("Asia/Kolkata")
+
+
+def now_ist() -> datetime:
+    return datetime.now(IST).replace(tzinfo=None)
+
+
+def today_ist() -> date:
+    return now_ist().date()
+
 
 _prev_day_oi_cache: dict[int, int] = {}
 _prev_oi_cache_date: str | None = None
@@ -25,7 +37,7 @@ def load_nfo_options_map(kite) -> dict:
     df = df[df["segment"] == "NFO-OPT"].copy()
     df["expiry"] = pd.to_datetime(df["expiry"]).dt.date
 
-    today = date.today()
+    today = today_ist()
     df = df[df["expiry"] >= today]
 
     options_map = {}
@@ -97,7 +109,8 @@ def select_candidate_strikes(
 
 def _get_prev_day_oi(kite, token: int) -> int:
     global _prev_day_oi_cache, _prev_oi_cache_date
-    today_str = date.today().isoformat()
+    today_date = today_ist()
+    today_str = today_date.isoformat()
 
     if _prev_oi_cache_date != today_str:
         _prev_day_oi_cache.clear()
@@ -107,7 +120,7 @@ def _get_prev_day_oi(kite, token: int) -> int:
         return _prev_day_oi_cache[token]
 
     try:
-        now = datetime.now()
+        now = now_ist()
         records = kite.historical_data(
             instrument_token=token,
             from_date=now - timedelta(days=7),
@@ -118,7 +131,6 @@ def _get_prev_day_oi(kite, token: int) -> int:
         )
         prev_oi = 0
         if records:
-            today_date = date.today()
             past_records = [
                 r for r in records
                 if pd.to_datetime(r["date"]).date() < today_date
