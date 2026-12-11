@@ -21,7 +21,7 @@ def _now_ist() -> datetime:
 
 
 class LiveMarketEngine:
-    def __init__(self):
+    def __init__(self, access_token: str = None):
         self.universe: dict[str, int] = {}
         self.token_to_symbol: dict[int, str] = {}
         self.tokens: list[int] = []
@@ -32,7 +32,8 @@ class LiveMarketEngine:
         self._is_connected = False
         self._started = False
 
-        self.kws = KiteTicker(config.API_KEY, config.ACCESS_TOKEN)
+        token = access_token or config.get_access_token()
+        self.kws = KiteTicker(config.API_KEY, token)
         self.kws.on_ticks = self._on_ticks
         self.kws.on_connect = self._on_connect
         self.kws.on_close = self._on_close
@@ -46,6 +47,14 @@ class LiveMarketEngine:
             target=self.kws.connect, kwargs={"threaded": True}, daemon=True
         )
         thread.start()
+
+    def stop(self):
+        try:
+            self.kws.close()
+        except Exception:
+            pass
+        self._is_connected = False
+        self._started = False
 
     def update_universe(self, new_universe: dict, new_market_data: dict):
         self._initialize_closed_indicators(new_market_data)
