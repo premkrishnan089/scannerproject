@@ -45,9 +45,10 @@ class _RateLimiter:
 _kite_limiter = _RateLimiter(max_per_sec=2.95)
 
 
-def get_kite_client() -> KiteConnect:
+def get_kite_client(access_token: str = None) -> KiteConnect:
+    token = access_token or config.get_access_token()
     kite = KiteConnect(api_key=config.API_KEY)
-    kite.set_access_token(config.ACCESS_TOKEN)
+    kite.set_access_token(token)
     return kite
 
 
