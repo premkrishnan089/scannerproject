@@ -1,6 +1,7 @@
 # app.py
 from datetime import datetime, time as dt_time, timedelta
 import time
+from zoneinfo import ZoneInfo
 import data_engine
 import option_chain
 import pandas as pd
@@ -9,11 +10,18 @@ import streamlit as st
 import telegram_engine
 from ticker_engine import LiveMarketEngine
 
+IST = ZoneInfo("Asia/Kolkata")
+
+
+def now_ist() -> datetime:
+    return datetime.now(IST).replace(tzinfo=None)
+
+
 st.set_page_config(page_title="NFO Stock & Option Scanner", layout="wide")
 
 
 def log_with_time(msg: str):
-    now_str = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+    now_str = now_ist().strftime("%H:%M:%S.%f")[:-3]
     print(f"[{now_str}] {msg}", flush=True)
 
 
@@ -67,7 +75,7 @@ def get_selected_direction(selected_ids: list) -> str:
 
 
 def get_current_3m_bucket(now: datetime = None) -> str:
-    now = now or datetime.now()
+    now = now or now_ist()
     floored_minute = (now.minute // 3) * 3
     return now.replace(minute=floored_minute, second=0, microsecond=0).strftime(
         "%Y-%m-%d %H:%M"
@@ -260,7 +268,7 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
             > data_engine.MIN_LTP_GATE
         ]
 
-        st.session_state.last_scan_time = datetime.now().strftime("%H:%M:%S")
+        st.session_state.last_scan_time = now_ist().strftime("%H:%M:%S")
         log_with_time(
             f"Scanner finished. Matches found: {len(st.session_state.raw_results)}"
         )
@@ -328,7 +336,7 @@ live_engine_instance = get_live_engine()
 st.sidebar.header("⏱️ Auto-Run Scheduler")
 auto_run_enabled = st.sidebar.toggle("Enable Auto-Run (3m Candles)", value=True)
 
-now_dt = datetime.now()
+now_dt = now_ist()
 scheduled_ids = get_scheduled_scanner_ids(now_dt)
 
 if auto_run_enabled and st.session_state.prev_scheduled_ids != scheduled_ids:
@@ -457,7 +465,7 @@ if st.session_state.raw_results is not None:
         st.info("No NFO stocks matched the selected scanner conditions.")
 
 if auto_run_enabled:
-    now_after = datetime.now()
+    now_after = now_ist()
     if dt_time(9, 29) <= now_after.time() <= dt_time(15, 2):
         next_trigger_dt = get_next_3m_trigger_time(now_after)
         sleep_seconds = (next_trigger_dt - now_after).total_seconds()
