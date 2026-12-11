@@ -1,15 +1,57 @@
 # config.py
 import os
+import streamlit as st
 
-API_KEY = ""
-API_SECRET = ""
+
+def _get_secret_or_default(key: str, default: str = "") -> str:
+    try:
+        return str(st.secrets.get(key, default)).strip()
+    except Exception:
+        return default
+
+
+API_KEY = _get_secret_or_default("API_KEY", "")
+API_SECRET = _get_secret_or_default("API_SECRET", "")
 
 _TOKEN_PATH = os.path.join(os.path.dirname(__file__), "access_token.txt")
-try:
-    with open(_TOKEN_PATH, "r", encoding="utf-8") as f:
-        ACCESS_TOKEN = f.read().strip()
-except FileNotFoundError:
-    ACCESS_TOKEN = ""
+
+
+def get_access_token() -> str:
+    # 1. ആദ്യം ബ്രൗസർ സെഷനിൽ (Session State) പുതിയ ടോക്കൺ ഉണ്ടോ എന്ന് നോക്കുന്നു
+    try:
+        if "access_token" in st.session_state and st.session_state["access_token"]:
+            return str(st.session_state["access_token"]).strip()
+    except Exception:
+        pass
+
+    # 2. അടുത്തതായി ലോക്കൽ access_token.txt ഫയലിൽ നോക്കുന്നു
+    try:
+        with open(_TOKEN_PATH, "r", encoding="utf-8") as f:
+            token = f.read().strip()
+            if token:
+                return token
+    except FileNotFoundError:
+        pass
+
+    # 3. അവസാനമായി Streamlit Secrets-ൽ നോക്കുന്നു
+    return _get_secret_or_default("ACCESS_TOKEN", "")
+
+
+def save_access_token(token: str):
+    clean_token = str(token).strip()
+    try:
+        st.session_state["access_token"] = clean_token
+    except Exception:
+        pass
+
+    try:
+        with open(_TOKEN_PATH, "w", encoding="utf-8") as f:
+            f.write(clean_token)
+    except Exception:
+        pass
+
+
+ACCESS_TOKEN = get_access_token()
 
 PRIORITY_WINDOW = ("09:15", "11:00")
 CONTINGENCY_START = "09:45"
