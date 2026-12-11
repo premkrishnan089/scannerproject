@@ -1,8 +1,11 @@
 # app.py
 from datetime import datetime, time as dt_time, timedelta
 import time
+from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
+import config
 import data_engine
+from kiteconnect import KiteConnect
 import option_chain
 import pandas as pd
 import scanner_engine
@@ -25,17 +28,85 @@ def log_with_time(msg: str):
     print(f"[{now_str}] {msg}", flush=True)
 
 
+def handle_zerodha_sidebar_login():
+    st.sidebar.header("🔐 Zerodha Login")
+    kite_auth = KiteConnect(api_key=config.API_KEY)
+
+    # Redirect URL വഴി request_token നേരിട്ട് വരുമ്പോൾ ഓട്ടോമാറ്റിക് ആയി ടോക്കൺ എടുക്കുന്നു
+    query_params = st.query_params
+    if "request_token" in query_params:
+        req_token = query_params["request_token"]
+        try:
+            session_data = kite_auth.generate_session(
+                req_token, api_secret=config.API_SECRET
+            )
+            config.save_access_token(session_data["access_token"])
+            st.cache_resource.clear()
+            st.query_params.clear()
+            st.sidebar.success("✅ Login Successful! Token Saved.")
+            st.rerun()
+        except Exception as e:
+            st.query_params.clear()
+            st.sidebar.error(f"Auto-Login Failed: {e}")
+
+    current_token = config.get_access_token()
+    if current_token:
+        st.sidebar.caption(f"Token Status: 🟢 Active (`...{current_token[-6:]}`)")
+    else:
+        st.sidebar.warning("⚠️ No Active Token. Please Login.")
+
+    with st.sidebar.expander(
+        "🔄 Generate / Refresh Token", expanded=not bool(current_token)
+    ):
+        st.link_button(
+            "1. Open Kite Login",
+            kite_auth.login_url(),
+            use_container_width=True,
+        )
+        redirect_input = st.text_input(
+            "2. Paste Redirect URL or Request Token:",
+            placeholder="https://127.0.0.1/?request_token=...",
+            key="kite_redirect_input",
+        )
+        if st.button("Generate Token", use_container_width=True):
+            if redirect_input:
+                try:
+                    raw_val = redirect_input.strip()
+                    if "request_token=" in raw_val:
+                        parsed = urlparse(raw_val)
+                        req_token = parse_qs(parsed.query).get(
+                            "request_token", [None]
+                        )[0]
+                    else:
+                        req_token = raw_val
+
+                    if req_token:
+                        session_data = kite_auth.generate_session(
+                            req_token, api_secret=config.API_SECRET
+                        )
+                        config.save_access_token(session_data["access_token"])
+                        st.cache_resource.clear()
+                        st.sidebar.success("✅ Access Token Updated!")
+                        st.rerun()
+                    else:
+                        st.error("Invalid Redirect URL or Request Token.")
+                except Exception as e:
+                    st.error(f"Token Error: {e}")
+            else:
+                st.warning("Paste the Redirect URL first.")
+
+
 @st.cache_resource
-def get_client_and_universe():
-    kite = data_engine.get_kite_client()
+def get_client_and_universe(access_token: str):
+    kite = data_engine.get_kite_client(access_token)
     universe = data_engine.get_nfo_equity_universe(kite)
     options_map = option_chain.load_nfo_options_map(kite)
     return kite, universe, options_map
 
 
 @st.cache_resource
-def get_live_engine() -> LiveMarketEngine:
-    engine = LiveMarketEngine()
+def get_live_engine(access_token: str) -> LiveMarketEngine:
+    engine = LiveMarketEngine(access_token=access_token)
     engine.start()
     return engine
 
@@ -152,9 +223,14 @@ def style_change_col(val):
 
 
 def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
+    active_token = config.get_access_token()
+    if not active_token:
+        st.error("⚠️ Zerodha Access Token ലഭ്യമല്ല. ഇടതുവശത്തെ സൈഡ്‌ബാറിൽ ലോഗിൻ ചെയ്യുക.")
+        return
+
     log_with_time(f"--- Scan Triggered | Scanners: {target_scanner_ids} ---")
-    kite, universe, options_map = get_client_and_universe()
-    live_engine = get_live_engine()
+    kite, universe, options_map = get_client_and_universe(active_token)
+    live_engine = get_live_engine(active_token)
     direction = get_selected_direction(target_scanner_ids)
 
     catalog_by_id = {sc["id"]: sc for sc in scanner_engine.SCANNER_CATALOG}
@@ -331,7 +407,14 @@ for key, default in [
     if key not in st.session_state:
         st.session_state[key] = default
 
-live_engine_instance = get_live_engine()
+# സൈഡ്‌ബാറിൽ Zerodha Login ഭാഗം ചേർക്കുന്നു
+handle_zerodha_sidebar_login()
+st.sidebar.divider()
+
+active_access_token = config.get_access_token()
+live_engine_instance = (
+    get_live_engine(active_access_token) if active_access_token else None
+)
 
 st.sidebar.header("⏱️ Auto-Run Scheduler")
 auto_run_enabled = st.sidebar.toggle("Enable Auto-Run (3m Candles)", value=True)
@@ -371,7 +454,7 @@ for scanner in scanner_engine.SCANNER_CATALOG:
     if st.sidebar.checkbox(scanner["name"], key=cb_key):
         manual_selected_ids.append(scanner["id"])
 
-if live_engine_instance.tokens:
+if live_engine_instance and live_engine_instance.tokens:
     st.sidebar.success("🟢 Live WebSocket Active")
 
 col1, col2, col3 = st.columns([1, 1.3, 4.7])
