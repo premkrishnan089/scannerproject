@@ -1,10 +1,25 @@
 # option_chain.py
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
+import threading
 import time
 from zoneinfo import ZoneInfo
 import pandas as pd
 
 IST = ZoneInfo("Asia/Kolkata")
+_rate_limiter_lock = threading.Lock()
+_last_call_time = 0.0
+
+
+def _rate_limited_call(func, *args, **kwargs):
+    global _last_call_time
+    with _rate_limiter_lock:
+        now = time.perf_counter()
+        elapsed = now - _last_call_time
+        if elapsed < 0.35:
+            time.sleep(0.35 - elapsed)
+        _last_call_time = time.perf_counter()
+    return func(*args, **kwargs)
 
 
 def now_ist() -> datetime:
@@ -107,21 +122,11 @@ def select_candidate_strikes(
     return candidates
 
 
-def _get_prev_day_oi(kite, token: int) -> int:
-    global _prev_day_oi_cache, _prev_oi_cache_date
-    today_date = today_ist()
-    today_str = today_date.isoformat()
-
-    if _prev_oi_cache_date != today_str:
-        _prev_day_oi_cache.clear()
-        _prev_oi_cache_date = today_str
-
-    if token in _prev_day_oi_cache:
-        return _prev_day_oi_cache[token]
-
+def _fetch_single_oi(kite, token: int, today_date: date) -> tuple[int, int]:
     try:
         now = now_ist()
-        records = kite.historical_data(
+        records = _rate_limited_call(
+            kite.historical_data,
             instrument_token=token,
             from_date=now - timedelta(days=7),
             to_date=now,
@@ -129,20 +134,39 @@ def _get_prev_day_oi(kite, token: int) -> int:
             continuous=False,
             oi=True,
         )
-        prev_oi = 0
         if records:
             past_records = [
-                r for r in records
-                if pd.to_datetime(r["date"]).date() < today_date
+                r for r in records if pd.to_datetime(r["date"]).date() < today_date
             ]
             if past_records:
-                prev_oi = int(past_records[-1].get("oi") or 0)
-        _prev_day_oi_cache[token] = prev_oi
-        time.sleep(0.35)
-        return prev_oi
+                return token, int(past_records[-1].get("oi") or 0)
     except Exception:
-        _prev_day_oi_cache[token] = 0
-        return 0
+        pass
+    return token, 0
+
+
+def _preload_all_oi_concurrently(
+    kite, tokens: set, today_date: date
+) -> dict[int, int]:
+    global _prev_day_oi_cache, _prev_oi_cache_date
+    today_str = today_date.isoformat()
+
+    if _prev_oi_cache_date != today_str:
+        _prev_day_oi_cache.clear()
+        _prev_oi_cache_date = today_str
+
+    missing_tokens = [tok for tok in tokens if tok not in _prev_day_oi_cache]
+    if missing_tokens:
+        with ThreadPoolExecutor(max_workers=5) as executor:
+            futures = [
+                executor.submit(_fetch_single_oi, kite, tok, today_date)
+                for tok in missing_tokens
+            ]
+            for future in as_completed(futures):
+                token, oi_val = future.result()
+                _prev_day_oi_cache[token] = oi_val
+
+    return _prev_day_oi_cache
 
 
 def fetch_and_filter_options(
@@ -160,6 +184,7 @@ def fetch_and_filter_options(
     stock_quote_keys = []
     meta_lookup: dict[str, list[dict]] = {}
     seen_meta = set()
+    all_tokens_to_fetch = set()
 
     for item in scanner_results:
         sym = item["Symbol"]
@@ -193,6 +218,11 @@ def fetch_and_filter_options(
                 opt_quote_keys.append(q_key)
                 opt_quote_keys.append(opp_q_key)
 
+                active_tok = opt_info["instrument_token"]
+                opp_tok = opp_info["instrument_token"]
+                all_tokens_to_fetch.add(active_tok)
+                all_tokens_to_fetch.add(opp_tok)
+
                 meta_key = (q_key, scanner_name)
                 if meta_key in seen_meta:
                     continue
@@ -206,9 +236,9 @@ def fetch_and_filter_options(
                     "Strike": strike,
                     "Type": moneyness,
                     "Option Symbol": tsym,
-                    "Token": opt_info["instrument_token"],
+                    "Token": active_tok,
                     "Opp Option Key": opp_q_key,
-                    "Opp Token": opp_info["instrument_token"],
+                    "Opp Token": opp_tok,
                     "Lot Size": opt_info["lot_size"],
                     "Expiry": opt_info["expiry"],
                 })
@@ -242,7 +272,9 @@ def fetch_and_filter_options(
             "ltp": float(sq.get("last_price") or 0.0),
         }
 
-    filtered_options = []
+    # ലിക്വിഡിറ്റി ഫിൽട്ടർ പാസ്സാകുന്ന സ്ട്രൈക്കുകളുടെ മാത്രം മുൻ ദിവസത്തെ OI എടുക്കുന്നു (കൂടുതൽ വേഗതയ്ക്ക്)
+    valid_candidates = []
+    tokens_needed_for_valid = set()
 
     for q_key in dict.fromkeys(opt_quote_keys):
         metas = meta_lookup.get(q_key, [])
@@ -254,7 +286,6 @@ def fetch_and_filter_options(
             continue
 
         lot_size = max(int(metas[0].get("Lot Size") or 1), 1)
-
         opt_ltp = float(q.get("last_price") or 0.0)
         oi_qty = int(q.get("oi") or 0)
         volume_qty = int(q.get("volume") or 0)
@@ -298,12 +329,37 @@ def fetch_and_filter_options(
 
         active_token = metas[0]["Token"]
         opp_token = metas[0]["Opp Token"]
-        opp_q_key = metas[0]["Opp Option Key"]
-        opp_q = live_quotes.get(opp_q_key, {})
+        tokens_needed_for_valid.add(active_token)
+        tokens_needed_for_valid.add(opp_token)
+
+        valid_candidates.append({
+            "metas": metas,
+            "lot_size": lot_size,
+            "opt_ltp": opt_ltp,
+            "oi_qty": oi_qty,
+            "oi_lots": oi_lots,
+            "volume_lots": volume_lots,
+            "spread_pct": spread_pct,
+            "opt_bid_qty": opt_bid_qty,
+            "opt_offer_qty": opt_offer_qty,
+            "active_token": active_token,
+            "opp_token": opp_token,
+            "opp_q_key": metas[0]["Opp Option Key"],
+        })
+
+    oi_cache = _preload_all_oi_concurrently(kite, tokens_needed_for_valid, today_ist())
+
+    filtered_options = []
+    for cand in valid_candidates:
+        metas = cand["metas"]
+        lot_size = cand["lot_size"]
+        oi_qty = cand["oi_qty"]
+
+        opp_q = live_quotes.get(cand["opp_q_key"], {})
         opp_oi_qty = int(opp_q.get("oi") or 0)
 
-        active_prev_oi = _get_prev_day_oi(kite, active_token)
-        opp_prev_oi = _get_prev_day_oi(kite, opp_token)
+        active_prev_oi = oi_cache.get(cand["active_token"], 0)
+        opp_prev_oi = oi_cache.get(cand["opp_token"], 0)
 
         active_chg_oi_lots = (oi_qty - active_prev_oi) // lot_size
         opp_chg_oi_lots = (opp_oi_qty - opp_prev_oi) // lot_size
@@ -327,12 +383,12 @@ def fetch_and_filter_options(
                 "Side": meta["Side"],
                 "Expiry": meta["Expiry"],
                 "Type": meta["Type"],
-                "Opt LTP": round(opt_ltp, 2),
-                "Opt Bid Qty": opt_bid_qty,
-                "Opt Offer Qty": opt_offer_qty,
-                "Spread %": round(spread_pct, 2),
-                "OI": oi_lots,
-                "Volume": volume_lots,
+                "Opt LTP": round(cand["opt_ltp"], 2),
+                "Opt Bid Qty": cand["opt_bid_qty"],
+                "Opt Offer Qty": cand["opt_offer_qty"],
+                "Spread %": round(cand["spread_pct"], 2),
+                "OI": cand["oi_lots"],
+                "Volume": cand["volume_lots"],
                 "Lot Size": lot_size,
                 "CE Change in OI": ce_chg_oi,
                 "PE Change in OI": pe_chg_oi,
