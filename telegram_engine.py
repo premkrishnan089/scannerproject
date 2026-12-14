@@ -1,6 +1,7 @@
 # telegram_engine.py
 from datetime import datetime
 import html
+import os
 import re
 from zoneinfo import ZoneInfo
 import requests
@@ -20,8 +21,18 @@ def now_ist() -> datetime:
     return datetime.now(IST).replace(tzinfo=None)
 
 
-BOT_TOKEN = ""
-DEFAULT_CHAT_ID = ""
+def _get_secret(key: str, default: str = "") -> str:
+    if _HAS_ST:
+        try:
+            if key in st.secrets:
+                return str(st.secrets[key]).strip()
+        except Exception:
+            pass
+    return os.environ.get(key, default).strip()
+
+
+BOT_TOKEN = _get_secret("BOT_TOKEN")
+DEFAULT_CHAT_ID = _get_secret("DEFAULT_CHAT_ID")
 
 _fallback_sent_alerts = set()
 _fallback_chat_id = None
