@@ -14,6 +14,7 @@ import telegram_engine
 from ticker_engine import LiveMarketEngine
 
 IST = ZoneInfo("Asia/Kolkata")
+TRIGGER_SECOND = 2  # ക്യാൻഡിൽ ക്ലോസ് ചെയ്ത് കൃത്യം 2-ാം സെക്കൻഡിൽ സ്കാൻ തുടങ്ങുന്നു
 
 
 def now_ist() -> datetime:
@@ -32,7 +33,6 @@ def handle_zerodha_sidebar_login():
     st.sidebar.header("🔐 Zerodha Login")
     kite_auth = KiteConnect(api_key=config.API_KEY)
 
-    # Redirect URL വഴി request_token നേരിട്ട് വരുമ്പോൾ ഓട്ടോമാറ്റിക് ആയി ടോക്കൺ എടുക്കുന്നു
     query_params = st.query_params
     if "request_token" in query_params:
         req_token = query_params["request_token"]
@@ -126,7 +126,9 @@ def get_scheduled_scanner_ids(now: datetime) -> list:
 
 def get_next_3m_trigger_time(now: datetime) -> datetime:
     floored_minute = (now.minute // 3) * 3
-    current_slot = now.replace(minute=floored_minute, second=1, microsecond=0)
+    current_slot = now.replace(
+        minute=floored_minute, second=TRIGGER_SECOND, microsecond=0
+    )
     if now < current_slot:
         return current_slot
     return current_slot + timedelta(minutes=3)
@@ -407,7 +409,6 @@ for key, default in [
     if key not in st.session_state:
         st.session_state[key] = default
 
-# സൈഡ്‌ബാറിൽ Zerodha Login ഭാഗം ചേർക്കുന്നു
 handle_zerodha_sidebar_login()
 st.sidebar.divider()
 
@@ -486,7 +487,10 @@ if run_clicked or refresh_clicked:
 
 elif auto_run_enabled and scheduled_ids:
     current_bucket = get_current_3m_bucket(now_dt)
-    if now_dt.second >= 1 and st.session_state.last_auto_bucket != current_bucket:
+    if (
+        now_dt.second >= TRIGGER_SECOND
+        and st.session_state.last_auto_bucket != current_bucket
+    ):
         st.session_state.last_auto_bucket = current_bucket
         try:
             execute_scan_cycle(scheduled_ids, force_refresh=False)
