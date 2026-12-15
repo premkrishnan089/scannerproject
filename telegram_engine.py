@@ -35,7 +35,6 @@ BOT_TOKEN = _get_secret("BOT_TOKEN")
 DEFAULT_CHAT_ID = _get_secret("DEFAULT_CHAT_ID")
 
 _fallback_sent_alerts = set()
-_fallback_chat_id = None
 
 SCANNERS_3_TO_8 = {
     "Third CE",
@@ -69,37 +68,17 @@ def _get_sent_alerts_set() -> set:
 
 
 def get_active_chat_id() -> str:
-    global _fallback_chat_id
-    in_st = _in_streamlit_runtime()
-
-    if in_st and "active_tg_chat_id" in st.session_state:
-        return st.session_state.active_tg_chat_id
-    if not in_st and _fallback_chat_id:
-        return _fallback_chat_id
-
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates"
-    try:
-        response = requests.get(url, timeout=8).json()
-        if response.get("ok") and response.get("result"):
-            for entry in reversed(response["result"]):
-                for key in ("message", "channel_post", "my_chat_member"):
-                    if key in entry and "chat" in entry[key]:
-                        latest_id = str(entry[key]["chat"]["id"])
-                        if in_st:
-                            st.session_state.active_tg_chat_id = latest_id
-                        else:
-                            _fallback_chat_id = latest_id
-                        return latest_id
-    except Exception:
-        pass
-
-    return DEFAULT_CHAT_ID
+    return _get_secret("DEFAULT_CHAT_ID") or DEFAULT_CHAT_ID
 
 
 def send_telegram_alert(message: str):
-    global _fallback_chat_id
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+    token = _get_secret("BOT_TOKEN") or BOT_TOKEN
     chat_id = get_active_chat_id()
+    if not token or not chat_id:
+        print("Telegram Error: Missing BOT_TOKEN or DEFAULT_CHAT_ID in secrets.", flush=True)
+        return
+
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
     payload = {
         "chat_id": chat_id,
         "text": message,
@@ -108,13 +87,10 @@ def send_telegram_alert(message: str):
     try:
         response = requests.post(url, data=payload, timeout=10)
         if response.status_code != 200:
-            if _in_streamlit_runtime() and "active_tg_chat_id" in st.session_state:
-                del st.session_state["active_tg_chat_id"]
-            else:
-                _fallback_chat_id = None
+            print(f"Telegram Error: {response.status_code} - {response.text}", flush=True)
         response.raise_for_status()
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"Telegram Exception: {e}", flush=True)
 
 
 def get_current_3m_bucket() -> str:
