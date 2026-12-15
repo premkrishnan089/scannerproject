@@ -245,7 +245,8 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
         for sc_id in target_scanner_ids
     )
 
-    if st.session_state.market_data is None or force_refresh:
+    ws_connected = getattr(live_engine, "_is_connected", False)
+    if st.session_state.market_data is None or force_refresh or not ws_connected:
         st.session_state.market_data = {}
         st.session_state.loaded_level = {"15m": False, "day": False}
 
@@ -308,7 +309,11 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
         return
 
     with st.spinner("Scanning NFO stocks & filtering Option Chain..."):
-        live_snapshot = live_engine.get_snapshot()
+        live_snapshot = (
+            live_engine.get_snapshot()
+            if getattr(live_engine, "_is_connected", False)
+            else {}
+        )
         active_data = live_snapshot if live_snapshot else st.session_state.market_data
 
         sample_sym = next(iter(active_data), None)
