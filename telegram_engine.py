@@ -3,6 +3,7 @@ from datetime import datetime
 import html
 import os
 import re
+import time
 from zoneinfo import ZoneInfo
 import requests
 
@@ -35,6 +36,19 @@ BOT_TOKEN = _get_secret("BOT_TOKEN")
 DEFAULT_CHAT_ID = _get_secret("DEFAULT_CHAT_ID")
 
 _fallback_sent_alerts = set()
+_fallback_alert_cooldown: dict[tuple[str, str], float] = {}
+LAST_SENT_TIME_STR = ""
+COOLDOWN_SECONDS = 15 * 60  # 15 minutes
+
+PRIMARY_SCANNERS = {
+    "First CE",
+    "First PE",
+    "Third CE Plus",
+    "Third PE Plus",
+    "Volume Breaker",
+    "Volume Break Down",
+}
+SECONDARY_SCANNERS = {"Third CE", "Third PE"}
 
 SCANNERS_3_TO_8 = {
     "Third CE",
@@ -43,6 +57,13 @@ SCANNERS_3_TO_8 = {
     "Third PE Plus",
     "Volume Breaker",
     "Volume Break Down",
+}
+
+TYPE_PRIORITY = {
+    "ATM": 1,
+    "ITM-1": 2,
+    "OTM-1": 3,
+    "ITM-2": 4,
 }
 
 MIN_OPTION_OI = 600
@@ -67,30 +88,99 @@ def _get_sent_alerts_set() -> set:
     return _fallback_sent_alerts
 
 
+def _get_cooldown_dict() -> dict[tuple[str, str], float]:
+    if _in_streamlit_runtime():
+        if "alert_cooldown" not in st.session_state:
+            st.session_state.alert_cooldown = {}
+        return st.session_state.alert_cooldown
+    return _fallback_alert_cooldown
+
+
+def _get_side(scanner_name: str) -> str:
+    return "PE" if "PE" in scanner_name or "Break Down" in scanner_name else "CE"
+
+
+def _is_stock_a_plus(side: str, bid_qty: int, offer_qty: int) -> bool:
+    if side == "CE":
+        return bid_qty > offer_qty
+    return offer_qty > bid_qty
+
+
+def compute_option_grade(opt: dict) -> str:
+    side = opt.get("Side", "CE")
+    s_bid = int(opt.get("Stock Bid Qty", 0))
+    s_offer = int(opt.get("Stock Offer Qty", 0))
+    o_bid = int(opt.get("Opt Bid Qty", 0))
+    o_offer = int(opt.get("Opt Offer Qty", 0))
+    ce_chg = int(opt.get("CE Change in OI", 0))
+    pe_chg = int(opt.get("PE Change in OI", 0))
+
+    if side == "CE":
+        stock_ok = s_bid > s_offer
+        opt_ok = o_bid > o_offer
+        oi_ok = pe_chg > ce_chg
+    else:
+        stock_ok = s_offer > s_bid
+        opt_ok = o_bid > o_offer
+        oi_ok = ce_chg > pe_chg
+
+    if stock_ok and opt_ok and oi_ok:
+        return "A++"
+    if (stock_ok and oi_ok) or (stock_ok and opt_ok) or (opt_ok and oi_ok):
+        return "A+"
+    return ""
+
+
+def is_valid_grade(grade: str) -> bool:
+    return grade in ("A+", "A++")
+
+
+def can_send_alert(scanner_name: str, symbol: str, now_ts: float | None = None) -> bool:
+    if now_ts is None:
+        now_ts = time.time()
+    cooldown = _get_cooldown_dict()
+    key = (scanner_name.strip().lower(), symbol.strip().upper())
+    last_sent = cooldown.get(key)
+    if last_sent is not None and (now_ts - last_sent) < COOLDOWN_SECONDS:
+        return False
+    return True
+
+
+def mark_alert_sent(scanner_name: str, symbol: str, now_ts: float | None = None):
+    if now_ts is None:
+        now_ts = time.time()
+    cooldown = _get_cooldown_dict()
+    key = (scanner_name.strip().lower(), symbol.strip().upper())
+    cooldown[key] = now_ts
+
+
 def get_active_chat_id() -> str:
     return _get_secret("DEFAULT_CHAT_ID") or DEFAULT_CHAT_ID
 
 
-def send_telegram_alert(message: str):
+def send_telegram_alert(message: str) -> bool:
     token = _get_secret("BOT_TOKEN") or BOT_TOKEN
     chat_id = get_active_chat_id()
     if not token or not chat_id:
         print("Telegram Error: Missing BOT_TOKEN or DEFAULT_CHAT_ID in secrets.", flush=True)
-        return
+        return False
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     payload = {
         "chat_id": chat_id,
         "text": message,
         "parse_mode": "HTML",
+        "disable_web_page_preview": True,
     }
     try:
         response = requests.post(url, data=payload, timeout=10)
         if response.status_code != 200:
             print(f"Telegram Error: {response.status_code} - {response.text}", flush=True)
-        response.raise_for_status()
+            return False
+        return True
     except Exception as e:
         print(f"Telegram Exception: {e}", flush=True)
+        return False
 
 
 def get_current_3m_bucket() -> str:
@@ -101,7 +191,24 @@ def get_current_3m_bucket() -> str:
     )
 
 
+def _format_option_symbol(raw_sym: str) -> str:
+    # Matches patterns like RVNL26DEC185CE -> RVNL DEC 185 CE
+    match = re.match(
+        r"^([A-Za-z0-9&-]+?)\d{2}(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)(\d+(?:\.\d+)?)(CE|PE)$",
+        raw_sym,
+        re.IGNORECASE,
+    )
+    if match:
+        stock, month, strike, side = match.groups()
+        return f"{stock.upper()} {month.upper()} {strike} {side.upper()}"
+    return raw_sym
+
+
 def format_option_display(sym: str, opt: dict) -> str:
+    raw_sym = opt.get("Option Symbol", "")
+    formatted = _format_option_symbol(raw_sym)
+    if formatted != raw_sym:
+        return formatted
     if "Expiry" in opt and "Strike" in opt and "Side" in opt:
         strike_val = (
             int(opt["Strike"])
@@ -109,14 +216,6 @@ def format_option_display(sym: str, opt: dict) -> str:
             else opt["Strike"]
         )
         return f"{sym} {str(opt['Expiry']).upper()} {strike_val} {opt['Side']}"
-
-    raw_sym = opt.get("Option Symbol", "")
-    match = re.match(
-        r"^([A-Z0-9&-]+?)(\d{2}[A-Z]{3}|\d{5})(\d+(?:\.\d+)?)(CE|PE)$", raw_sym
-    )
-    if match:
-        s_name, exp, strike, opt_type = match.groups()
-        return f"{s_name} {exp} {strike} {opt_type}"
     return raw_sym
 
 
@@ -150,127 +249,159 @@ def _is_valid_liquid_strike(opt: dict) -> bool:
     )
 
 
+def select_best_strikes_for_alert(opts: list[dict]) -> list[dict]:
+    """
+    Rules:
+    - Minimum grade required: A+ (or A++). Otherwise skip.
+    - Priority order: ATM, ITM-1, OTM-1.
+    - Only 1 strike per category.
+    - ITM-2 is considered ONLY if NONE of ATM, ITM-1, or OTM-1 have A+ / A++.
+    """
+    graded = []
+    for opt in opts:
+        grade = opt.get("Grade") or compute_option_grade(opt)
+        if is_valid_grade(grade):
+            opt_copy = dict(opt)
+            opt_copy["Grade"] = grade
+            graded.append(opt_copy)
+
+    if not graded:
+        return []
+
+    graded.sort(key=lambda o: TYPE_PRIORITY.get(o.get("Type", ""), 99))
+
+    by_type: dict[str, dict] = {}
+    for o in graded:
+        mtype = o.get("Type", "")
+        if mtype not in by_type:
+            by_type[mtype] = o
+
+    selected: list[dict] = []
+
+    # 1. ATM, ITM-1, OTM-1
+    for ptype in ("ATM", "ITM-1", "OTM-1"):
+        if ptype in by_type:
+            selected.append(by_type[ptype])
+
+    # 2. ITM-2 only if NONE of ATM, ITM-1, or OTM-1 qualified
+    if not selected and "ITM-2" in by_type:
+        selected.append(by_type["ITM-2"])
+
+    return selected
+
+
+def format_alert_message(
+    scanner: str,
+    symbol: str,
+    ltp: float,
+    pct_chg: float,
+    strikes: list[dict],
+    stock_ok: bool,
+) -> str:
+    safe_sym = html.escape(str(symbol))
+    safe_sc = html.escape(str(scanner))
+    grade_suffix = " [<b>A+</b>]" if stock_ok else ""
+
+    lines = [
+        f"<b>{safe_sc}</b>",
+        f"Stock: <b>{safe_sym}</b> | LTP: {ltp:.2f} ({pct_chg:+.2f}%){grade_suffix}",
+    ]
+
+    if strikes:
+        lines.append("━━━━━━━━━━━━━━━━━━━")
+        for s in strikes:
+            mtype = html.escape(str(s["Type"]))
+            grade = html.escape(str(s["Grade"]))
+            raw_sym = s["Option Symbol"]
+            opt_sym = html.escape(_format_option_symbol(raw_sym))
+            opt_ltp = float(s["Opt LTP"])
+            lot_size = s.get("Lot Size") or s.get("lot_size") or "-"
+
+            lines.append(
+                f"• <b>{mtype}</b>: {opt_sym} | LTP: {opt_ltp:.2f} | Lot Size: {lot_size} [<b>{grade}</b>]"
+            )
+
+    lines.append("                         <b>🔄 NEXT ALERT</b>")
+    return "\n".join(lines)
+
+
 def format_and_send_telegram_alerts(
     raw_results: list, quotes_map: dict, option_results: list
-):
+) -> int:
+    global LAST_SENT_TIME_STR
+
     if not raw_results:
-        return
+        return 0
 
     sent_alerts = _get_sent_alerts_set()
-    candle_bucket = get_current_3m_bucket()
+    now_ts = time.time()
 
-    independent_items = []
-    sc_3_to_8_items = []
-
-    for item in raw_results:
-        sc_name = item.get("Scanner", "-")
-        if sc_name in SCANNERS_3_TO_8:
-            sc_3_to_8_items.append(item)
-        else:
-            independent_items.append(item)
-
-    qualifying_3_to_8 = []
-    for item in sc_3_to_8_items:
-        sym = item["Symbol"]
-        sc_name = item.get("Scanner", "-")
-        side = "PE" if "PE" in sc_name or "Break Down" in sc_name else "CE"
-
-        q = quotes_map.get(sym, {})
-        bid_qty = int(q.get("bid_qty") or 0)
-        offer_qty = int(q.get("offer_qty") or 0)
-
-        if side == "CE" and bid_qty > offer_qty:
-            qualifying_3_to_8.append(item)
-        elif side == "PE" and bid_qty < offer_qty:
-            qualifying_3_to_8.append(item)
-
-    final_3_to_8 = (
-        qualifying_3_to_8 if len(qualifying_3_to_8) > 0 else sc_3_to_8_items
-    )
-
-    items_to_process = independent_items + final_3_to_8
-
-    opts_by_stock_scanner = {}
+    # Group valid liquid option results by (Symbol, Scanner)
+    opts_by_key: dict[tuple[str, str], list[dict]] = {}
     for opt in option_results or []:
         if not _is_valid_liquid_strike(opt):
             continue
         key = (opt["Stock"], opt["Scanner"])
-        opts_by_stock_scanner.setdefault(key, []).append(opt)
+        opts_by_key.setdefault(key, []).append(opt)
 
-    seen = set()
-    for item in items_to_process:
-        sym = item["Symbol"]
-        sc_name = item.get("Scanner", "-")
-        key = (sym, sc_name)
-        if key in seen:
-            continue
-        seen.add(key)
+    primary_alerts = []
+    secondary_alerts = []
 
-        alert_key = (sym, sc_name, candle_bucket)
-        if alert_key in sent_alerts:
+    for res in raw_results:
+        sym = res["Symbol"]
+        scanner = res.get("Scanner", "")
+        opts = opts_by_key.get((sym, scanner), [])
+        best_strikes = select_best_strikes_for_alert(opts)
+
+        side = _get_side(scanner)
+        if best_strikes:
+            sample = best_strikes[0]
+            s_bid = int(sample.get("Stock Bid Qty", 0))
+            s_offer = int(sample.get("Stock Offer Qty", 0))
+        else:
+            q_info = quotes_map.get(sym, {})
+            s_bid = int(q_info.get("bid_qty", 0))
+            s_offer = int(q_info.get("offer_qty", 0))
+
+        stock_ok = _is_stock_a_plus(side, s_bid, s_offer)
+
+        # Skip only if NO valid strikes AND underlying stock is NOT A+
+        if not best_strikes and not stock_ok:
             continue
+
+        entry = (res, best_strikes, stock_ok)
+        if scanner in PRIMARY_SCANNERS:
+            primary_alerts.append(entry)
+        elif scanner in SECONDARY_SCANNERS:
+            secondary_alerts.append(entry)
+
+    # Priority: Primary 6 scanners first; fallback to Third CE / PE only if none
+    candidates = primary_alerts if primary_alerts else secondary_alerts
+
+    sent_count = 0
+    for res, best_strikes, stock_ok in candidates:
+        sym = res["Symbol"]
+        scanner = res.get("Scanner", "")
+
+        if not can_send_alert(scanner, sym, now_ts):
+            continue
+
+        current_time_str = now_ist().strftime("%I:%M %p")
+        if current_time_str != LAST_SENT_TIME_STR:
+            time_msg = f"<b>{current_time_str}</b>"
+            if send_telegram_alert(time_msg):
+                LAST_SENT_TIME_STR = current_time_str
 
         q = quotes_map.get(sym, {})
-        ltp = q.get("ltp") or item.get("LTP", 0.0)
-        bid_qty = int(q.get("bid_qty") or 0)
-        offer_qty = int(q.get("offer_qty") or 0)
-
-        side = "PE" if "PE" in sc_name or "Break Down" in sc_name else "CE"
-
-        underlying_a_plus = (side == "CE" and bid_qty > offer_qty) or (
-            side == "PE" and bid_qty < offer_qty
+        ltp = float(q.get("ltp") or res.get("LTP", 0.0))
+        pct_chg = float(
+            q.get("pct_change") if "pct_change" in q else res.get("% Chg", 0.0)
         )
-        underlying_tag = " <b>A+</b>" if underlying_a_plus else ""
 
-        safe_sym = html.escape(str(sym))
-        safe_sc = html.escape(str(sc_name))
+        msg = format_alert_message(scanner, sym, ltp, pct_chg, best_strikes, stock_ok)
+        if send_telegram_alert(msg):
+            mark_alert_sent(scanner, sym, now_ts)
+            sent_alerts.add((sym, scanner, get_current_3m_bucket()))
+            sent_count += 1
 
-        lines = [
-            f"<b>{safe_sym}</b> | LTP: {ltp:.2f} | {safe_sc}",
-            f"Bid: {bid_qty:,} | Offer: {offer_qty:,}{underlying_tag}",
-        ]
-
-        matched_opts = opts_by_stock_scanner.get(key, [])
-        if matched_opts:
-            strike_lines = []
-            for opt in matched_opts:
-                clean_strike_name = html.escape(format_option_display(sym, opt))
-                opt_ltp = float(opt.get("Opt LTP") or 0.0)
-                lot_size = int(opt.get("Lot Size") or 0)
-                opt_bid = int(opt.get("Opt Bid Qty") or 0)
-                opt_offer = int(opt.get("Opt Offer Qty") or 0)
-                opt_type = str(opt.get("Type", "")).strip().upper()
-                opt_side = str(opt.get("Side", side)).strip().upper()
-
-                ce_chg_oi = int(opt.get("CE Change in OI") or 0)
-                pe_chg_oi = int(opt.get("PE Change in OI") or 0)
-
-                opt_a_plus = opt_bid > opt_offer
-
-                grade = ""
-                if opt_a_plus:
-                    if opt_side == "CE" and pe_chg_oi > ce_chg_oi:
-                        grade = "A++"
-                    elif opt_side == "PE" and ce_chg_oi > pe_chg_oi:
-                        grade = "A++"
-                    else:
-                        grade = "A+"
-
-                if "ATM" in opt_type:
-                    opt_tag = f" {grade}" if grade else ""
-                    strike_lines.append(
-                        f"<b>{clean_strike_name} | LTP: {opt_ltp:.2f} | Lot: {lot_size:,}\n"
-                        f"Bid: {opt_bid:,} | Offer: {opt_offer:,}{opt_tag}</b>"
-                    )
-                else:
-                    opt_tag_html = f" <b>{grade}</b>" if grade else ""
-                    strike_lines.append(
-                        f"{clean_strike_name} | LTP: {opt_ltp:.2f} | Lot: {lot_size:,}\n"
-                        f"Bid: {opt_bid:,} | Offer: {opt_offer:,}{opt_tag_html}"
-                    )
-
-            lines.append("\nOption Strikes:\n\n" + "\n\n\n".join(strike_lines))
-
-        msg_text = "\n".join(lines)
-        send_telegram_alert(msg_text)
-        sent_alerts.add(alert_key)
+    return sent_count
