@@ -21,6 +21,16 @@ SCANNER_CATALOG = [
     {"id": 8, "name": "Volume Break Down", "side": "PE", "needs_15m": True, "needs_day": True},
 ]
 
+PRIMARY_SCANNERS = {
+    "First CE",
+    "First PE",
+    "Third CE Plus",
+    "Third PE Plus",
+    "Volume Breaker",
+    "Volume Break Down",
+}
+SECONDARY_SCANNERS = {"Third CE", "Third PE"}
+
 FIRST_SCANNERS_CUTOFF = dt_time(11, 0)
 
 
@@ -311,13 +321,17 @@ def evaluate_symbol(vals: dict, selected_ids: set[int]) -> list[str]:
 
 
 def apply_third_scanner_priority(results: list[dict]) -> list[dict]:
-    has_plus = any(
-        r.get("Scanner") in {"Third CE Plus", "Third PE Plus"} for r in results
+    """
+    If any of the 6 primary scanners returned a match, exclude Third CE / Third PE.
+    Third CE / Third PE are returned only when primary scanners have no matches.
+    """
+    has_primary = any(
+        r.get("Scanner") in PRIMARY_SCANNERS for r in results
     )
-    if not has_plus:
+    if not has_primary:
         return results
     return [
-        r for r in results if r.get("Scanner") not in {"Third CE", "Third PE"}
+        r for r in results if r.get("Scanner") not in SECONDARY_SCANNERS
     ]
 
 
