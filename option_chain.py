@@ -10,6 +10,22 @@ IST = ZoneInfo("Asia/Kolkata")
 _rate_limiter_lock = threading.Lock()
 _last_call_time = 0.0
 
+TYPE_PRIORITY = {
+    "ATM": 1,
+    "ITM-1": 2,
+    "ITM-2": 3,
+    "OTM-1": 4,
+}
+
+# NSE Trading Holidays (2026 & 2027 പ്രധാന അവധി ദിവസങ്ങൾ)
+NSE_HOLIDAYS: set[date] = {
+    # 2026
+    date(2026, 1, 26),   # Republic Day
+    date(2026, 12, 25),  # Christmas
+    # 2027
+    date(2027, 1, 26),   # Republic Day
+}
+
 
 def _rate_limited_call(func, *args, **kwargs):
     global _last_call_time
@@ -41,7 +57,7 @@ def count_trading_days(start_date: date, end_date: date) -> int:
     curr = start_date
     while curr < end_date:
         curr += timedelta(days=1)
-        if curr.weekday() < 5:
+        if curr.weekday() < 5 and curr not in NSE_HOLIDAYS:
             days += 1
     return days
 
@@ -66,7 +82,8 @@ def load_nfo_options_map(kite) -> dict:
         trading_days_left = count_trading_days(today, nearest_expiry)
 
         target_expiries = [nearest_expiry]
-        if trading_days_left <= 3 and len(expiries) > 1:
+        # എക്സ്പയറിക്ക് 2 ട്രേഡിംഗ് ദിവസം മുമ്പ് തൊട്ട് എക്സ്പയറി ഡേ വരെ
+        if trading_days_left <= 2 and len(expiries) > 1:
             target_expiries.append(expiries[1])
 
         options_map[name] = {}
@@ -110,9 +127,9 @@ def select_candidate_strikes(
     candidates = []
 
     if side == "CE":
-        offsets = [(-2, "ITM-2"), (-1, "ITM-1"), (0, "ATM"), (1, "OTM-1")]
+        offsets = [(0, "ATM"), (-1, "ITM-1"), (-2, "ITM-2"), (1, "OTM-1")]
     else:
-        offsets = [(2, "ITM-2"), (1, "ITM-1"), (0, "ATM"), (-1, "OTM-1")]
+        offsets = [(0, "ATM"), (1, "ITM-1"), (2, "ITM-2"), (-1, "OTM-1")]
 
     for offset, label in offsets:
         idx = atm_idx + offset
@@ -167,6 +184,31 @@ def _preload_all_oi_concurrently(
                 _prev_day_oi_cache[token] = oi_val
 
     return _prev_day_oi_cache
+
+
+def _apply_strike_priority_filters(filtered_options: list[dict]) -> list[dict]:
+    grouped: dict[tuple, list[dict]] = {}
+    for row in filtered_options:
+        key = (row["Stock"], row["Scanner"], row["Expiry"])
+        grouped.setdefault(key, []).append(row)
+
+    cleaned: list[dict] = []
+    for _, rows in grouped.items():
+        rows.sort(key=lambda r: TYPE_PRIORITY.get(r["Type"], 99))
+        has_itm1 = any(r["Type"] == "ITM-1" for r in rows)
+        otm_added = False
+
+        for r in rows:
+            mtype = r["Type"]
+            if mtype == "ITM-2" and has_itm1:
+                continue
+            if mtype == "OTM-1":
+                if otm_added:
+                    continue
+                otm_added = True
+            cleaned.append(r)
+
+    return cleaned
 
 
 def fetch_and_filter_options(
@@ -394,4 +436,5 @@ def fetch_and_filter_options(
                 "PE Change in OI": pe_chg_oi,
             })
 
+    filtered_options = _apply_strike_priority_filters(filtered_options)
     return filtered_options, underlying_depth
