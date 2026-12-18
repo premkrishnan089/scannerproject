@@ -1,4 +1,5 @@
-# app.py — Fast NFO Scanner Interface (Streamlit Cloud Edition with IST & Sidebar Login)
+# app.py
+# Fast NFO Scanner Interface (Streamlit Cloud Edition with IST & Sidebar Login)
 from datetime import datetime, time as dt_time, timedelta
 from urllib.parse import parse_qs, urlparse
 import html
@@ -14,7 +15,6 @@ except Exception:
 import pandas as pd
 import streamlit as st
 from kiteconnect import KiteConnect
-
 import config
 import data_engine
 import option_chain
@@ -24,7 +24,7 @@ from ticker_engine import LiveMarketEngine
 
 st.set_page_config(page_title="NFO Stock & Option Scanner", layout="wide")
 
-TRIGGER_SECOND = 2
+TRIGGER_SECOND = 3
 
 
 def now_ist() -> datetime:
@@ -45,12 +45,13 @@ def get_active_access_token() -> str:
 
 
 def handle_zerodha_sidebar_login():
-    st.sidebar.header("🔐 Zerodha Kite Login")
+    st.sidebar.header("Zerodha Kite Login")
     api_key = str(getattr(config, "API_KEY", "") or "").strip()
     api_secret = str(getattr(config, "API_SECRET", "") or "").strip()
-
     if not api_key or not api_secret:
-        st.sidebar.error("Missing Kite API_KEY or API_SECRET in Streamlit Secrets / config.py.")
+        st.sidebar.error(
+            "Missing Kite API_KEY or API_SECRET in Streamlit Secrets / config.py."
+        )
         return
 
     # Auto-capture request_token if redirected back with ?request_token=...
@@ -58,25 +59,31 @@ def handle_zerodha_sidebar_login():
     if query_token and not st.session_state.get("kite_access_token"):
         try:
             kite_tmp = KiteConnect(api_key=api_key)
-            session_data = kite_tmp.generate_session(str(query_token).strip(), api_secret=api_secret)
+            session_data = kite_tmp.generate_session(
+                str(query_token).strip(), api_secret=api_secret
+            )
             token = session_data["access_token"]
             st.session_state["kite_access_token"] = token
             config.ACCESS_TOKEN = token
             st.query_params.clear()
-            st.sidebar.success("✅ Kite session generated!")
+            st.sidebar.success("Kite session generated!")
         except Exception as e:
             st.sidebar.error(f"Auto token exchange failed: {e}")
 
     current_token = get_active_access_token()
     if current_token:
-        st.sidebar.success("🟢 Kite Access Token Active")
+        st.sidebar.success("Kite Access Token Active")
     else:
-        st.sidebar.warning("⚠️ No Active Access Token")
+        st.sidebar.warning("No Active Access Token")
 
     kite_login = KiteConnect(api_key=api_key)
-    st.sidebar.link_button("1️⃣ Open Zerodha Login", kite_login.login_url(), use_container_width=True)
+    st.sidebar.link_button(
+        "Open Zerodha Login", kite_login.login_url(), use_container_width=True
+    )
 
-    with st.sidebar.expander("2️⃣ Paste Redirect URL or Request Token", expanded=not bool(current_token)):
+    with st.sidebar.expander(
+        "Paste Redirect URL or Request Token", expanded=not bool(current_token)
+    ):
         redirect_input = st.text_input(
             "Redirect URL or request_token",
             key="kite_redirect_input",
@@ -92,7 +99,9 @@ def handle_zerodha_sidebar_login():
                 st.error("Enter a valid redirect URL or request_token.")
             else:
                 try:
-                    data = kite_login.generate_session(req_token, api_secret=api_secret)
+                    data = kite_login.generate_session(
+                        req_token, api_secret=api_secret
+                    )
                     new_token = data["access_token"]
                     st.session_state["kite_access_token"] = new_token
                     config.ACCESS_TOKEN = new_token
@@ -103,7 +112,6 @@ def handle_zerodha_sidebar_login():
                     st.rerun()
                 except Exception as e:
                     st.error(f"Session error: {e}")
-
     st.sidebar.divider()
 
 
@@ -120,25 +128,24 @@ def get_client_and_universe(access_token: str, cache_day: str):
 def get_scheduled_scanner_ids(now: datetime) -> list:
     """
     Returns active scanner IDs based on exact IST market schedule:
-    - Scanners 1 & 2: 09:30 to 11:00:59 (inclusive)
-    - Scanners 3 to 8: 09:45 to 15:00:59 (inclusive)
+    Scanners 1 & 2: 09:30 to 11:00:59 (inclusive)
+    Scanners 3 to 8: 09:45 to 15:00:59 (inclusive)
     """
     current_t = now.time()
     active_ids = []
-
     if dt_time(9, 30) <= current_t <= dt_time(11, 0, 59):
         active_ids.extend([1, 2])
-
     if dt_time(9, 45) <= current_t <= dt_time(15, 0, 59):
         active_ids.extend([3, 4, 5, 6, 7, 8])
-
     return active_ids
 
 
 def get_next_3m_trigger_time(now: datetime) -> datetime:
     """Calculates the exact next 3-minute boundary (+TRIGGER_SECOND buffer for candle close)."""
     floored_minute = (now.minute // 3) * 3
-    current_slot = now.replace(minute=floored_minute, second=TRIGGER_SECOND, microsecond=0)
+    current_slot = now.replace(
+        minute=floored_minute, second=TRIGGER_SECOND, microsecond=0
+    )
     if now < current_slot:
         return current_slot
     return current_slot + timedelta(minutes=3)
@@ -174,7 +181,6 @@ def format_option_display(sym: str, opt: dict) -> str:
             else opt["Strike"]
         )
         return f"{sym} {str(opt['Expiry']).upper()} {strike_val} {opt['Side']}"
-
     raw_sym = opt.get("Option Symbol", "")
     match = re.match(
         r"^([A-Z0-9&-]+?)(\d{2}[A-Z]{3}|\d{5})(\d+(?:\.\d+)?)(CE|PE)$", raw_sym
@@ -189,7 +195,6 @@ def format_and_send_telegram_alerts(
     raw_results: list, quotes_map: dict, option_results: list
 ):
     candle_bucket = get_current_3m_bucket()
-
     opts_by_stock_scanner = {}
     for opt in option_results or []:
         key = (opt["Stock"], opt["Scanner"])
@@ -212,7 +217,6 @@ def format_and_send_telegram_alerts(
         ltp = q.get("ltp") or item.get("LTP", 0.0)
         bid_qty = int(q.get("bid_qty", 0))
         offer_qty = int(q.get("offer_qty", 0))
-
         safe_sym = html.escape(str(sym))
         safe_sc = html.escape(str(sc_name))
 
@@ -220,7 +224,6 @@ def format_and_send_telegram_alerts(
             f"<b>{safe_sym}</b> | LTP: {ltp:.2f} | {safe_sc}",
             f"Bid: {bid_qty:,} | Offer: {offer_qty:,}",
         ]
-
         matched_opts = opts_by_stock_scanner.get(key, [])
         if matched_opts:
             strike_lines = []
@@ -229,17 +232,14 @@ def format_and_send_telegram_alerts(
                 opt_bid = opt.get("Opt Bid Qty", 0)
                 opt_offer = opt.get("Opt Offer Qty", 0)
                 opt_type = str(opt.get("Type", "")).strip().upper()
-
                 if "ATM" in opt_type:
                     strike_lines.append(
-                        f"<b>{clean_strike_name} - Bid: {opt_bid:,} | Offer:"
-                        f" {opt_offer:,}</b>"
+                        f"<b>{clean_strike_name} Bid: {opt_bid:,} | Offer: {opt_offer:,}</b>"
                     )
                 else:
                     strike_lines.append(
-                        f"{clean_strike_name} - Bid: {opt_bid:,} | Offer: {opt_offer:,}"
+                        f"{clean_strike_name} Bid: {opt_bid:,} | Offer: {opt_offer:,}"
                     )
-
             lines.append("\nOption Strikes:\n\n" + "\n\n".join(strike_lines))
 
         msg_text = "\n".join(lines)
@@ -251,7 +251,6 @@ def build_display_table(results: list, quotes_map: dict) -> pd.DataFrame:
     rows = []
     seen = set()
     serial_no = 1
-
     for item in results:
         sym = item["Symbol"]
         sc_name = item.get("Scanner", "-")
@@ -279,7 +278,6 @@ def build_display_table(results: list, quotes_map: dict) -> pd.DataFrame:
             "3m Vol": f"{item.get('3m Vol', 0):,}",
         })
         serial_no += 1
-
     return pd.DataFrame(rows)
 
 
@@ -319,7 +317,9 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
     """Executes one complete fetch -> scan -> option filter -> telegram alert cycle."""
     access_token = get_active_access_token()
     if not access_token:
-        st.error("Please generate or set a Zerodha Kite Access Token in the sidebar first.")
+        st.error(
+            "Please generate or set a Zerodha Kite Access Token in the sidebar first."
+        )
         return
 
     today_key = now_ist().strftime("%Y-%m-%d")
@@ -399,11 +399,16 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
                     st.session_state.live_engine.token_to_symbol = {
                         tok: sym for sym, tok in filtered_universe.items()
                     }
-                    st.session_state.live_engine.tokens = list(filtered_universe.values())
+                    st.session_state.live_engine.tokens = list(
+                        filtered_universe.values()
+                    )
                     st.session_state.live_engine.candle_start_vol.clear()
                     st.session_state.live_engine.candle_start_vol_15m.clear()
                     st.session_state.live_engine._initialize_closed_indicators()
-                    if getattr(st.session_state.live_engine, "kws", None) is not None:
+                    if (
+                        getattr(st.session_state.live_engine, "kws", None)
+                        is not None
+                    ):
                         st.session_state.live_engine.kws.subscribe(
                             st.session_state.live_engine.tokens
                         )
@@ -419,7 +424,6 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
     with st.spinner("Scanning NFO stocks & filtering Option Chain..."):
         if st.session_state.live_engine is not None:
             live_snapshot = st.session_state.live_engine.get_snapshot()
-
             sample_sym = next(iter(live_snapshot), None)
             if sample_sym:
                 d = live_snapshot[sample_sym]
@@ -429,10 +433,8 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
             else:
                 sample_info = "Empty"
             log_with_time(
-                f"[App Run] Live snapshot stocks: {len(live_snapshot)} | Sample:"
-                f" {sample_info}"
+                f"[App Run] Live snapshot stocks: {len(live_snapshot)} | Sample: {sample_info}"
             )
-
             st.session_state.market_data = live_snapshot
             st.session_state.quotes_map = {
                 sym: {
@@ -482,7 +484,6 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
                     max_spread_pct=2.0,
                 )
             )
-
             for sym, u_depth in underlying_depth.items():
                 if sym not in st.session_state.quotes_map:
                     st.session_state.quotes_map[sym] = {}
@@ -514,7 +515,7 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
             st.session_state.option_results = []
 
 
-# --- Session State Initialization ---
+# Session State Initialization
 for key, default in [
     ("market_data", None),
     ("quotes_map", {}),
@@ -530,29 +531,27 @@ for key, default in [
     if key not in st.session_state:
         st.session_state[key] = default
 
-# --- Sidebar Login & Controls ---
+# Sidebar Login & Controls
 handle_zerodha_sidebar_login()
 
-st.sidebar.header("⏱️ Auto-Run Scheduler (IST)")
+st.sidebar.header("Auto-Run Scheduler (IST)")
 auto_run_enabled = st.sidebar.toggle("Enable Auto-Run (3m Candles)", value=True)
-
 now_dt = now_ist()
 scheduled_ids = get_scheduled_scanner_ids(now_dt)
 
 st.sidebar.caption(
-    "**Schedule Rules (3m TF - IST):**\n"
-    "- **Scanners 1 & 2:** 09:30 – 11:00:59\n"
-    "- **Scanners 3 – 8:** 09:45 – 15:00:59"
+    "**Schedule Rules (3m TF IST):**\n"
+    "- **Scanners 1 & 2:** 09:30 - 11:00:59\n"
+    "- **Scanners 3 - 8:** 09:45 - 15:00:59"
 )
 
 if auto_run_enabled:
     if scheduled_ids:
-        st.sidebar.info(f"🕒 Active Window Scanners: {scheduled_ids}")
+        st.sidebar.info(f"Active Window Scanners: {scheduled_ids}")
     else:
-        st.sidebar.warning("⏸️ Outside Scheduled Window (09:30 – 15:00 IST)")
-
-if st.session_state.last_scan_time:
-    st.sidebar.caption(f"Last Scan (IST): **{st.session_state.last_scan_time}**")
+        st.sidebar.warning("Outside Scheduled Window (09:30 - 15:00 IST)")
+    if st.session_state.last_scan_time:
+        st.sidebar.caption(f"Last Scan (IST): **{st.session_state.last_scan_time}**")
 
 st.sidebar.divider()
 st.sidebar.header("Manual Scanners")
@@ -565,21 +564,21 @@ for scanner in scanner_engine.SCANNER_CATALOG:
         manual_selected_ids.append(scanner["id"])
 
 if st.session_state.live_engine is not None:
-    st.sidebar.success("🟢 Live WebSocket Active")
+    st.sidebar.success("Live WebSocket Active")
 
 col1, col2, col3 = st.columns([1, 1.3, 4.7])
 with col1:
-    run_clicked = st.button("🚀 Run", type="primary", use_container_width=True)
+    run_clicked = st.button("Run", type="primary", use_container_width=True)
 with col2:
-    refresh_clicked = st.button("🔄 Refresh Data", use_container_width=True)
+    refresh_clicked = st.button("Refresh Data", use_container_width=True)
 with col3:
     if auto_run_enabled:
         next_trigger = get_next_3m_trigger_time(now_dt)
         st.caption(
-            f"⏳ Auto-Run Active | Next 3m Scan at **{next_trigger.strftime('%H:%M:%S')} IST**"
+            f"Auto-Run Active | Next 3m Scan at **{next_trigger.strftime('%H:%M:%S')} IST**"
         )
 
-# --- 1. Manual Trigger Handling ---
+# 1. Manual Trigger Handling
 if run_clicked or refresh_clicked:
     ids_to_run = (
         manual_selected_ids
@@ -595,10 +594,10 @@ if run_clicked or refresh_clicked:
             log_with_time(f"ERROR: {e}")
             st.error(f"Error: {e}")
 
-# --- 2. Automatic 3-Minute Candle Close Trigger ---
+# 2. Automatic 3-Minute Candle Close Trigger
 elif auto_run_enabled and scheduled_ids:
     current_bucket = get_current_3m_bucket(now_dt)
-    # Wait TRIGGER_SECOND (2s) past the 3-minute boundary so closed candle ticks settle
+    # Wait TRIGGER_SECOND (3s) past the 3-minute boundary so closed candle ticks settle
     if now_dt.second >= TRIGGER_SECOND and st.session_state.last_auto_bucket != current_bucket:
         st.session_state.last_auto_bucket = current_bucket
         try:
@@ -607,34 +606,34 @@ elif auto_run_enabled and scheduled_ids:
             log_with_time(f"AUTO-RUN ERROR: {e}")
             st.error(f"Auto-Run Error: {e}")
 
-# --- Display Results ---
+# Display Results
 if st.session_state.raw_results is not None:
-    st.subheader("📊 Matched NFO Stocks")
+    st.subheader("Matched NFO Stocks")
     if len(st.session_state.raw_results) > 0:
         df_display = build_display_table(
-            st.session_state.raw_results, st.session_state.quotes_map
+            st.session_state.raw_results,
+            st.session_state.quotes_map,
         )
         styled_df = df_display.style.map(style_change_col, subset=["Change %"])
         st.dataframe(styled_df, use_container_width=True, hide_index=True)
 
         st.subheader(
-            "🎯 Filtered Option Strikes (OI > 600 | Vol > 600 | Spread < 2%)"
+            "Filtered Option Strikes (OI > 600 | Vol > 600 | Spread < 2%)"
         )
         if st.session_state.option_results:
             df_opts = build_option_table(st.session_state.option_results)
             st.dataframe(df_opts, use_container_width=True, hide_index=True)
         else:
             st.info(
-                "No option strikes met the liquidity (OI > 600, Vol > 600) and spread"
-                " (< 2%) criteria."
+                "No option strikes met the liquidity (OI > 600, Vol > 600) and spread (< 2%) criteria."
             )
     else:
         st.info("No NFO stocks matched the selected scanner conditions.")
 
-# --- Non-Blocking Auto-Refresh Loop for Scheduled Execution ---
+# Non-Blocking Auto-Refresh Loop for Scheduled Execution
 if auto_run_enabled:
     now_after = now_ist()
-    # Keep polling between 09:29 and 15:02 IST so 09:30:02 and 15:00:02 are never missed
+    # Keep polling between 09:29 and 15:02 IST so 09:30:03 and 15:00:03 are never missed
     if dt_time(9, 29) <= now_after.time() <= dt_time(15, 2):
         time.sleep(1)
         st.rerun()
