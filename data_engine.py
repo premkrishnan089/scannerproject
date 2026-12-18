@@ -16,7 +16,6 @@ from kiteconnect import KiteConnect
 import pandas as pd
 
 MIN_LTP_GATE = 100.0
-
 _cached_universe = {}
 _cache_date = None
 
@@ -55,13 +54,11 @@ def get_kite_client(access_token: str = None) -> KiteConnect:
 def get_nfo_equity_universe(kite: KiteConnect) -> dict:
     global _cached_universe, _cache_date
     today_str = _now_ist().strftime("%Y-%m-%d")
-
     if _cached_universe and _cache_date == today_str:
         return _cached_universe
 
     nfo_instruments = kite.instruments("NFO")
     index_names = {"NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50"}
-
     nfo_stocks = {
         inst["name"]
         for inst in nfo_instruments
@@ -84,7 +81,6 @@ def get_nfo_equity_universe(kite: KiteConnect) -> dict:
 def fetch_bulk_quotes(kite: KiteConnect, symbols: list) -> dict:
     nse_keys = [f"NSE:{sym}" for sym in symbols]
     quotes_map = {}
-
     for i in range(0, len(nse_keys), 200):
         batch = nse_keys[i : i + 200]
         try:
@@ -106,7 +102,6 @@ def fetch_bulk_quotes(kite: KiteConnect, symbols: list) -> dict:
                 }
         except Exception:
             pass
-
     return quotes_map
 
 
@@ -134,6 +129,7 @@ def _fetch_historical_safe(
             df = pd.DataFrame(records)
             if "date" in df.columns:
                 df["date"] = pd.to_datetime(df["date"]).dt.tz_localize(None)
+                df = df.sort_values("date").reset_index(drop=True)
             return df
         except Exception as e:
             if "Too many requests" in str(e) and attempt < retries - 1:
@@ -175,24 +171,35 @@ def fetch_symbol_data(
     df_3m = _fetch_historical_safe(
         kite, token, now - timedelta(days=5), now, "3minute"
     )
-    if df_3m.empty or len(df_3m) < 25:
+    if df_3m.empty or len(df_3m) < 26:
         return result
 
-    latest_close = float(df_3m.iloc[-1].get("close") or 0.0)
+    # നിലവിലെ 3m ക്യാൻഡിൽ (incomplete) ആണെങ്കിൽ മാത്രം ഒഴിവാക്കുക
+    curr_3m_time = now.replace(
+        minute=(now.minute // 3) * 3, second=0, microsecond=0
+    )
+    last_dt_3m = pd.to_datetime(df_3m.iloc[-1]["date"]).replace(tzinfo=None)
+    if last_dt_3m >= curr_3m_time and len(df_3m) > 1:
+        closed_df_3m = df_3m.iloc[:-1].copy().reset_index(drop=True)
+    else:
+        closed_df_3m = df_3m.copy().reset_index(drop=True)
+
+    latest_close = float(closed_df_3m.iloc[-1].get("close") or 0.0)
     effective_ltp = initial_ltp if initial_ltp > 0 else latest_close
+
     if effective_ltp <= MIN_LTP_GATE:
         return result
 
     if result["ltp"] <= 0:
         result["ltp"] = latest_close
 
-    full_3m_ind = indicators.compute_3m_indicators(df_3m)
+    full_3m_ind = indicators.compute_3m_indicators(closed_df_3m)
     if full_3m_ind.empty:
         return result
 
     latest_3m_vol = int(full_3m_ind.iloc[-1].get("volume", 0))
     result["vol_3m"] = latest_3m_vol
-    result["df_3m"] = df_3m.iloc[-150:].reset_index(drop=True)
+    result["df_3m"] = closed_df_3m.iloc[-150:].reset_index(drop=True)
     result["3m"] = full_3m_ind.iloc[-150:].reset_index(drop=True)
 
     if need_15m:
@@ -200,8 +207,17 @@ def fetch_symbol_data(
             kite, token, now - timedelta(days=7), now, "15minute"
         )
         if not df_15m.empty and len(df_15m) >= 22:
-            result["df_15m"] = df_15m.iloc[-60:].reset_index(drop=True)
-            result["15m"] = indicators.compute_15m_indicators(df_15m)
+            curr_15m_time = now.replace(
+                minute=(now.minute // 15) * 15, second=0, microsecond=0
+            )
+            last_dt_15m = pd.to_datetime(df_15m.iloc[-1]["date"]).replace(tzinfo=None)
+            if last_dt_15m >= curr_15m_time and len(df_15m) > 1:
+                closed_df_15m = df_15m.iloc[:-1].copy().reset_index(drop=True)
+            else:
+                closed_df_15m = df_15m.copy().reset_index(drop=True)
+
+            result["df_15m"] = closed_df_15m.iloc[-60:].reset_index(drop=True)
+            result["15m"] = indicators.compute_15m_indicators(closed_df_15m)
 
     if need_day:
         df_day = _fetch_historical_safe(
@@ -228,17 +244,14 @@ def fetch_market_snapshot(
         quotes_map = fetch_bulk_quotes(kite, list(universe.keys()))
 
     filtered_universe = {}
-
     if quotes_map:
         for sym, tok in universe.items():
             q = quotes_map.get(sym)
             if not q:
                 continue
-
             ltp = float(q.get("ltp") or 0.0)
             if ltp <= MIN_LTP_GATE:
                 continue
-
             filtered_universe[sym] = tok
     else:
         filtered_universe = universe
@@ -260,7 +273,6 @@ def fetch_market_snapshot(
             ): symbol
             for symbol, token in filtered_universe.items()
         }
-
         for future in as_completed(futures):
             symbol = futures[future]
             completed += 1
@@ -273,7 +285,6 @@ def fetch_market_snapshot(
                     market_data[symbol] = data
             except Exception:
                 pass
-
             if progress_callback:
                 progress_callback(completed, total, symbol)
 
