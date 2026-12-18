@@ -38,7 +38,7 @@ DEFAULT_CHAT_ID = _get_secret("DEFAULT_CHAT_ID")
 _fallback_sent_alerts = set()
 _fallback_alert_cooldown: dict[tuple[str, str], float] = {}
 LAST_SENT_TIME_STR = ""
-COOLDOWN_SECONDS = 15 * 60  # 15 minutes
+COOLDOWN_SECONDS = 0  # 15-minute cooldown disabled
 
 PRIMARY_SCANNERS = {
     "First CE",
@@ -136,13 +136,7 @@ def is_valid_grade(grade: str) -> bool:
 
 
 def can_send_alert(scanner_name: str, symbol: str, now_ts: float | None = None) -> bool:
-    if now_ts is None:
-        now_ts = time.time()
-    cooldown = _get_cooldown_dict()
-    key = (scanner_name.strip().lower(), symbol.strip().upper())
-    last_sent = cooldown.get(key)
-    if last_sent is not None and (now_ts - last_sent) < COOLDOWN_SECONDS:
-        return False
+    # 15-minute cooldown disabled — send every time the scanner triggers
     return True
 
 
