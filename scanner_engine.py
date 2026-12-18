@@ -31,7 +31,7 @@ PRIMARY_SCANNERS = {
 }
 SECONDARY_SCANNERS = {"Third CE", "Third PE"}
 
-FIRST_SCANNERS_CUTOFF = dt_time(11, 0)
+FIRST_SCANNERS_CUTOFF = dt_time(11, 0, 59)
 
 
 def _now_ist_time() -> dt_time:
@@ -41,7 +41,7 @@ def _now_ist_time() -> dt_time:
 
 
 def is_first_scanner_window() -> bool:
-    return _now_ist_time() < FIRST_SCANNERS_CUTOFF
+    return _now_ist_time() <= FIRST_SCANNERS_CUTOFF
 
 
 def _extract_latest_values(
@@ -90,18 +90,14 @@ def _extract_latest_values(
     close_3m = float(c3["close"])
     close_15m = float(c15["close"])
 
-    vol_3m = (
-        float(stock_data["vol_3m"])
-        if stock_data.get("vol_3m") is not None
-        else float(c3["volume"])
-    )
+    # ക്ലോസ്സ്ഡ് 3m, 15m ക്യാൻഡിൽ ഡാറ്റാഫ്രെയിമിൽ നിന്നുള്ള വോളിയം നേരിട്ട് എടുക്കുന്നു
+    vol_3m = float(c3["volume"])
     vol_15m = float(c15["volume"])
 
     ltp = stock_data.get("ltp")
     live_ltp = (
         float(ltp) if (ltp is not None and float(ltp) > 0) else close_3m
     )
-
     pct_chg = float(stock_data.get("pct_change") or 0.0)
 
     vals = {
@@ -138,7 +134,7 @@ def _extract_latest_values(
         if all(col in df_day.columns for col in required_day):
             day_vol = (
                 float(stock_data["day_volume"])
-                if stock_data.get("day_volume")
+                if stock_data.get("day_volume") is not None
                 else float(c_day["volume"])
             )
             day_close = (
@@ -188,7 +184,6 @@ def evaluate_symbol(vals: dict, selected_ids: set[int]) -> list[str]:
 
     ce_pct_ok = pct_chg >= 0.5
     pe_pct_ok = pct_chg <= -0.5
-
     allow_first = is_first_scanner_window()
 
     if 1 in selected_ids and allow_first:
@@ -225,7 +220,7 @@ def evaluate_symbol(vals: dict, selected_ids: set[int]) -> list[str]:
             and (c3 > vwap3)
             and (v3 > vsma3 * 1.2)
             and (v3 > 50000)
-            and (c3 < e9_3 * 1.05)
+            and (c3 < e9_3 * 1.03)
             and (c3 > orb_high)
         )
         cond_15m = (c15 > vwap15) and (e9_15 > e21_15)
@@ -320,7 +315,7 @@ def evaluate_symbol(vals: dict, selected_ids: set[int]) -> list[str]:
     return matches
 
 
-def apply_third_scanner_priority(results: list[dict]) -> list[dict]:
+def apply_scanner_priority(results: list[dict]) -> list[dict]:
     """
     If any of the 6 primary scanners returned a match, exclude Third CE / Third PE.
     Third CE / Third PE are returned only when primary scanners have no matches.
@@ -353,19 +348,19 @@ def run_all_scanners(
     for symbol, stock_data in market_data.items():
         if not isinstance(stock_data, dict):
             continue
-
         vals = _extract_latest_values(stock_data, need_day=only_day_scanners)
         if vals is None:
             continue
-
         matched_names = evaluate_symbol(vals, active_ids)
         for name in matched_names:
-            results.append({
-                "Symbol": symbol,
-                "Scanner": name,
-                "LTP": round(vals["live_ltp"], 2),
-                "% Chg": round(vals["pct_change"], 2),
-                "3m Vol": int(vals["vol_3m"]),
-            })
+            results.append(
+                {
+                    "Symbol": symbol,
+                    "Scanner": name,
+                    "LTP": round(vals["live_ltp"], 2),
+                    "% Chg": round(vals["pct_change"], 2),
+                    "3m Vol": int(vals["vol_3m"]),
+                }
+            )
 
-    return apply_third_scanner_priority(results)
+    return apply_scanner_priority(results)
