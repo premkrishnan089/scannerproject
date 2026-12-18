@@ -1,4 +1,4 @@
-# ticker_engine.py — Closed-Candle Indicator Lock &amp; Live Market Depth Volume Engine (IST, Closed-Candle &amp; SMA Safe)
+# ticker_engine.py — Closed-Candle Indicator Lock & Live Market Depth Volume Engine (IST, Closed-Candle & SMA Safe)
 from datetime import datetime, time as dt_time
 import threading
 
@@ -14,13 +14,13 @@ from kiteconnect import KiteTicker
 import pandas as pd
 
 
-def _now_ist() -&gt; datetime:
+def _now_ist() -> datetime:
     if IST is not None:
         return datetime.now(IST).replace(tzinfo=None)
     return datetime.now()
 
 
-def _to_naive_ist(ts) -&gt; datetime:
+def _to_naive_ist(ts) -> datetime:
     """Normalizes aware/naive timestamps (UTC/GMT or IST) into naive IST wall-clock datetime."""
     dt = pd.to_datetime(ts)
     if getattr(dt, "tzinfo", None) is not None:
@@ -51,7 +51,7 @@ class LiveMarketEngine:
         self.kws.on_close = self._on_close
         self.kws.on_error = self._on_error
 
-    def _normalize_df_dates(self, df: pd.DataFrame) -&gt; pd.DataFrame:
+    def _normalize_df_dates(self, df: pd.DataFrame) -> pd.DataFrame:
         """Converts all candle timestamps in df['date'] to naive IST so comparisons never mismatch."""
         out = df.copy()
         s = pd.to_datetime(out["date"])
@@ -86,7 +86,7 @@ class LiveMarketEngine:
                 last_dt = _to_naive_ist(df_3m.iloc[-1]["date"])
                 closed_3m = (
                     df_3m.iloc[:-1].copy()
-                    if last_dt &gt;= curr_3m_time and len(df_3m) &gt; 1
+                    if last_dt >= curr_3m_time and len(df_3m) > 1
                     else df_3m.copy()
                 )
                 data["3m"] = indicators.compute_3m_indicators(closed_3m)
@@ -100,7 +100,7 @@ class LiveMarketEngine:
                 last_dt_15 = _to_naive_ist(df_15m.iloc[-1]["date"])
                 closed_15m = (
                     df_15m.iloc[:-1].copy()
-                    if last_dt_15 &gt;= curr_15m_time and len(df_15m) &gt; 1
+                    if last_dt_15 >= curr_15m_time and len(df_15m) > 1
                     else df_15m.copy()
                 )
                 if hasattr(indicators, "compute_15m_indicators"):
@@ -114,7 +114,7 @@ class LiveMarketEngine:
         (including vol_sma_20) before a scheduled scan runs, even if a stock had no tick at :00.
         """
         now = _now_ist()
-        if not (dt_time(9, 15) &lt;= now.time() &lt;= dt_time(15, 30)):
+        if not (dt_time(9, 15) <= now.time() <= dt_time(15, 30)):
             return
 
         curr_3m_time = now.replace(
@@ -127,19 +127,19 @@ class LiveMarketEngine:
         for sym, data in self.market_data.items():
             ltp = float(data.get("ltp", 0.0))
             day_vol = int(data.get("day_volume", 0))
-            if ltp &lt;= 0:
+            if ltp <= 0:
                 continue
 
             df_3m = data.get("df_3m")
             if isinstance(df_3m, pd.DataFrame) and not df_3m.empty:
                 last_dt = _to_naive_ist(df_3m.iloc[-1]["date"])
-                if last_dt &lt; curr_3m_time:
+                if last_dt < curr_3m_time:
                     self._update_3m_closed_locked(sym, curr_3m_time, ltp, day_vol)
 
             df_15m = data.get("df_15m")
             if isinstance(df_15m, pd.DataFrame) and not df_15m.empty:
                 last_dt_15 = _to_naive_ist(df_15m.iloc[-1]["date"])
-                if last_dt_15 &lt; curr_15m_time:
+                if last_dt_15 < curr_15m_time:
                     self._update_15m_closed_locked(sym, curr_15m_time, ltp, day_vol)
 
     def _on_connect(self, ws, response):
@@ -149,7 +149,7 @@ class LiveMarketEngine:
 
     def _on_ticks(self, ws, ticks):
         now = _now_ist()
-        if not (dt_time(9, 15) &lt;= now.time() &lt;= dt_time(15, 30)):
+        if not (dt_time(9, 15) <= now.time() <= dt_time(15, 30)):
             return
 
         candle_time_3m = now.replace(
@@ -185,7 +185,7 @@ class LiveMarketEngine:
 
                 pct_chg = (
                     round((ltp - prev_close) / prev_close * 100, 2)
-                    if prev_close &gt; 0
+                    if prev_close > 0
                     else 0.0
                 )
 
@@ -213,14 +213,14 @@ class LiveMarketEngine:
             df.loc[last_idx, "low"] = min(df.loc[last_idx, "low"], ltp)
             df.loc[last_idx, "close"] = ltp
 
-            if symbol not in self.candle_start_vol and day_vol &gt; 0:
+            if symbol not in self.candle_start_vol and day_vol > 0:
                 existing_vol = int(df.loc[last_idx, "volume"])
                 self.candle_start_vol[symbol] = max(0, day_vol - existing_vol)
 
-            if symbol in self.candle_start_vol and day_vol &gt;= self.candle_start_vol[symbol]:
+            if symbol in self.candle_start_vol and day_vol >= self.candle_start_vol[symbol]:
                 current_3m_vol = max(0, day_vol - self.candle_start_vol[symbol])
                 df.loc[last_idx, "volume"] = current_3m_vol
-        elif last_dt &lt; candle_time:
+        elif last_dt < candle_time:
             closed_df = df.copy()
             computed_3m = indicators.compute_3m_indicators(closed_df)
             self.market_data[symbol]["3m"] = computed_3m
@@ -229,7 +229,7 @@ class LiveMarketEngine:
             closed_vol = int(closed_bar["volume"])
             self.market_data[symbol]["vol_3m"] = closed_vol
 
-            if day_vol &gt; 0:
+            if day_vol > 0:
                 self.candle_start_vol[symbol] = day_vol
             else:
                 self.candle_start_vol.pop(symbol, None)
@@ -261,15 +261,15 @@ class LiveMarketEngine:
             df_15.loc[last_idx, "low"] = min(df_15.loc[last_idx, "low"], ltp)
             df_15.loc[last_idx, "close"] = ltp
 
-            if symbol not in self.candle_start_vol_15m and day_vol &gt; 0:
+            if symbol not in self.candle_start_vol_15m and day_vol > 0:
                 existing_vol = int(df_15.loc[last_idx, "volume"])
                 self.candle_start_vol_15m[symbol] = max(0, day_vol - existing_vol)
 
-            if symbol in self.candle_start_vol_15m and day_vol &gt;= self.candle_start_vol_15m[symbol]:
+            if symbol in self.candle_start_vol_15m and day_vol >= self.candle_start_vol_15m[symbol]:
                 df_15.loc[last_idx, "volume"] = max(
                     0, day_vol - self.candle_start_vol_15m[symbol]
                 )
-        elif last_dt &lt; candle_time:
+        elif last_dt < candle_time:
             closed_15 = df_15.copy()
             if hasattr(indicators, "compute_15m_indicators"):
                 self.market_data[symbol]["15m"] = indicators.compute_15m_indicators(
@@ -280,7 +280,7 @@ class LiveMarketEngine:
                     closed_15
                 )
 
-            if day_vol &gt; 0:
+            if day_vol > 0:
                 self.candle_start_vol_15m[symbol] = day_vol
             else:
                 self.candle_start_vol_15m.pop(symbol, None)
@@ -309,7 +309,7 @@ class LiveMarketEngine:
         )
         thread.start()
 
-    def get_snapshot(self) -&gt; dict:
+    def get_snapshot(self) -> dict:
         """
         Flushes closed candles and returns a snapshot where df_3m / df_15m
         end strictly on the last CLOSED candle so downstream scanners never
@@ -329,18 +329,18 @@ class LiveMarketEngine:
             for sym, data in self.market_data.items():
                 entry = dict(data)
                 df_3m = entry.get("df_3m")
-                if isinstance(df_3m, pd.DataFrame) and len(df_3m) &gt; 1:
+                if isinstance(df_3m, pd.DataFrame) and len(df_3m) > 1:
                     last_dt = _to_naive_ist(df_3m.iloc[-1]["date"])
-                    if last_dt &gt;= curr_3m_time:
+                    if last_dt >= curr_3m_time:
                         closed_3m = df_3m.iloc[:-1].copy()
                         entry["df_3m"] = closed_3m
                         entry["vol_3m"] = int(closed_3m.iloc[-1]["volume"])
                         entry["3m"] = indicators.compute_3m_indicators(closed_3m)
 
                 df_15m = entry.get("df_15m")
-                if isinstance(df_15m, pd.DataFrame) and len(df_15m) &gt; 1:
+                if isinstance(df_15m, pd.DataFrame) and len(df_15m) > 1:
                     last_dt_15 = _to_naive_ist(df_15m.iloc[-1]["date"])
-                    if last_dt_15 &gt;= curr_15m_time:
+                    if last_dt_15 >= curr_15m_time:
                         closed_15m = df_15m.iloc[:-1].copy()
                         entry["df_15m"] = closed_15m
                         if hasattr(indicators, "compute_15m_indicators"):
