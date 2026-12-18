@@ -27,7 +27,7 @@ st.set_page_config(page_title="NFO Stock &amp; Option Scanner", layout="wide")
 TRIGGER_SECOND = 2
 
 
-def now_ist() -&gt; datetime:
+def now_ist() -> datetime:
     if IST is not None:
         return datetime.now(IST).replace(tzinfo=None)
     return datetime.now()
