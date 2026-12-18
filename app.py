@@ -1,4 +1,4 @@
-# app.py — Fast NFO Scanner Interface (Streamlit Cloud Edition with IST &amp; Sidebar Login)
+# app.py — Fast NFO Scanner Interface (Streamlit Cloud Edition with IST & Sidebar Login)
 from datetime import datetime, time as dt_time, timedelta
 from urllib.parse import parse_qs, urlparse
 import html
@@ -22,7 +22,7 @@ import scanner_engine
 import telegram_engine
 from ticker_engine import LiveMarketEngine
 
-st.set_page_config(page_title="NFO Stock &amp; Option Scanner", layout="wide")
+st.set_page_config(page_title="NFO Stock & Option Scanner", layout="wide")
 
 TRIGGER_SECOND = 2
 
@@ -38,7 +38,7 @@ def log_with_time(msg: str):
     print(f"[{now_str}] {msg}", flush=True)
 
 
-def get_active_access_token() -&gt; str:
+def get_active_access_token() -> str:
     if st.session_state.get("kite_access_token"):
         return str(st.session_state["kite_access_token"]).strip()
     return str(getattr(config, "ACCESS_TOKEN", "") or "").strip()
@@ -117,34 +117,34 @@ def get_client_and_universe(access_token: str, cache_day: str):
     return kite, universe, options_map
 
 
-def get_scheduled_scanner_ids(now: datetime) -&gt; list:
+def get_scheduled_scanner_ids(now: datetime) -> list:
     """
     Returns active scanner IDs based on exact IST market schedule:
-    - Scanners 1 &amp; 2: 09:30 to 11:00:59 (inclusive)
+    - Scanners 1 & 2: 09:30 to 11:00:59 (inclusive)
     - Scanners 3 to 8: 09:45 to 15:00:59 (inclusive)
     """
     current_t = now.time()
     active_ids = []
 
-    if dt_time(9, 30) &lt;= current_t &lt;= dt_time(11, 0, 59):
+    if dt_time(9, 30) <= current_t <= dt_time(11, 0, 59):
         active_ids.extend([1, 2])
 
-    if dt_time(9, 45) &lt;= current_t &lt;= dt_time(15, 0, 59):
+    if dt_time(9, 45) <= current_t <= dt_time(15, 0, 59):
         active_ids.extend([3, 4, 5, 6, 7, 8])
 
     return active_ids
 
 
-def get_next_3m_trigger_time(now: datetime) -&gt; datetime:
+def get_next_3m_trigger_time(now: datetime) -> datetime:
     """Calculates the exact next 3-minute boundary (+TRIGGER_SECOND buffer for candle close)."""
     floored_minute = (now.minute // 3) * 3
     current_slot = now.replace(minute=floored_minute, second=TRIGGER_SECOND, microsecond=0)
-    if now &lt; current_slot:
+    if now < current_slot:
         return current_slot
     return current_slot + timedelta(minutes=3)
 
 
-def get_selected_direction(selected_ids: list) -&gt; str:
+def get_selected_direction(selected_ids: list) -> str:
     sides = {
         sc["side"]
         for sc in scanner_engine.SCANNER_CATALOG
@@ -157,7 +157,7 @@ def get_selected_direction(selected_ids: list) -&gt; str:
     return "ALL"
 
 
-def get_current_3m_bucket(now: datetime = None) -&gt; str:
+def get_current_3m_bucket(now: datetime = None) -> str:
     now = now or now_ist()
     floored_minute = (now.minute // 3) * 3
     return now.replace(minute=floored_minute, second=0, microsecond=0).strftime(
@@ -165,7 +165,7 @@ def get_current_3m_bucket(now: datetime = None) -&gt; str:
     )
 
 
-def format_option_display(sym: str, opt: dict) -&gt; str:
+def format_option_display(sym: str, opt: dict) -> str:
     """Formats option strike cleanly as 'TCS 26 DEC 2640 CE'"""
     if "Expiry" in opt and "Strike" in opt and "Side" in opt:
         strike_val = (
@@ -177,7 +177,7 @@ def format_option_display(sym: str, opt: dict) -&gt; str:
 
     raw_sym = opt.get("Option Symbol", "")
     match = re.match(
-        r"^([A-Z0-9&amp;-]+?)(\d{2}[A-Z]{3}|\d{5})(\d+(?:\.\d+)?)(CE|PE)$", raw_sym
+        r"^([A-Z0-9&-]+?)(\d{2}[A-Z]{3}|\d{5})(\d+(?:\.\d+)?)(CE|PE)$", raw_sym
     )
     if match:
         s_name, exp, strike, opt_type = match.groups()
@@ -217,7 +217,7 @@ def format_and_send_telegram_alerts(
         safe_sc = html.escape(str(sc_name))
 
         lines = [
-            f"&lt;b&gt;{safe_sym}&lt;/b&gt; | LTP: {ltp:.2f} | {safe_sc}",
+            f"<b>{safe_sym}</b> | LTP: {ltp:.2f} | {safe_sc}",
             f"Bid: {bid_qty:,} | Offer: {offer_qty:,}",
         ]
 
@@ -232,8 +232,8 @@ def format_and_send_telegram_alerts(
 
                 if "ATM" in opt_type:
                     strike_lines.append(
-                        f"&lt;b&gt;{clean_strike_name} - Bid: {opt_bid:,} | Offer:"
-                        f" {opt_offer:,}&lt;/b&gt;"
+                        f"<b>{clean_strike_name} - Bid: {opt_bid:,} | Offer:"
+                        f" {opt_offer:,}</b>"
                     )
                 else:
                     strike_lines.append(
@@ -247,7 +247,7 @@ def format_and_send_telegram_alerts(
         st.session_state.sent_alerts.add(alert_key)
 
 
-def build_display_table(results: list, quotes_map: dict) -&gt; pd.DataFrame:
+def build_display_table(results: list, quotes_map: dict) -> pd.DataFrame:
     rows = []
     seen = set()
     serial_no = 1
@@ -283,7 +283,7 @@ def build_display_table(results: list, quotes_map: dict) -&gt; pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def build_option_table(opt_results: list) -&gt; pd.DataFrame:
+def build_option_table(opt_results: list) -> pd.DataFrame:
     rows = []
     for idx, opt in enumerate(opt_results, start=1):
         rows.append({
@@ -316,7 +316,7 @@ def style_change_col(val):
 
 
 def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
-    """Executes one complete fetch -&gt; scan -&gt; option filter -&gt; telegram alert cycle."""
+    """Executes one complete fetch -> scan -> option filter -> telegram alert cycle."""
     access_token = get_active_access_token()
     if not access_token:
         st.error("Please generate or set a Zerodha Kite Access Token in the sidebar first.")
@@ -346,10 +346,10 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
 
     if must_fetch:
         log_with_time("Fetching historical snapshot...")
-        progress_bar = st.progress(0, text="Fetching F&amp;O market data...")
+        progress_bar = st.progress(0, text="Fetching F&O market data...")
 
         def update_progress(done, total, sym):
-            if total &gt; 0 and (done % 5 == 0 or done == total):
+            if total > 0 and (done % 5 == 0 or done == total):
                 progress_bar.progress(
                     done / total, text=f"Fetching {sym} ({done}/{total})..."
                 )
@@ -416,7 +416,7 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
         st.info("No NFO stocks matched the pre-filter criteria.")
         return
 
-    with st.spinner("Scanning NFO stocks &amp; filtering Option Chain..."):
+    with st.spinner("Scanning NFO stocks & filtering Option Chain..."):
         if st.session_state.live_engine is not None:
             live_snapshot = st.session_state.live_engine.get_snapshot()
 
@@ -530,7 +530,7 @@ for key, default in [
     if key not in st.session_state:
         st.session_state[key] = default
 
-# --- Sidebar Login &amp; Controls ---
+# --- Sidebar Login & Controls ---
 handle_zerodha_sidebar_login()
 
 st.sidebar.header("⏱️ Auto-Run Scheduler (IST)")
@@ -541,7 +541,7 @@ scheduled_ids = get_scheduled_scanner_ids(now_dt)
 
 st.sidebar.caption(
     "**Schedule Rules (3m TF - IST):**\n"
-    "- **Scanners 1 &amp; 2:** 09:30 – 11:00:59\n"
+    "- **Scanners 1 & 2:** 09:30 – 11:00:59\n"
     "- **Scanners 3 – 8:** 09:45 – 15:00:59"
 )
 
@@ -599,7 +599,7 @@ if run_clicked or refresh_clicked:
 elif auto_run_enabled and scheduled_ids:
     current_bucket = get_current_3m_bucket(now_dt)
     # Wait TRIGGER_SECOND (2s) past the 3-minute boundary so closed candle ticks settle
-    if now_dt.second &gt;= TRIGGER_SECOND and st.session_state.last_auto_bucket != current_bucket:
+    if now_dt.second >= TRIGGER_SECOND and st.session_state.last_auto_bucket != current_bucket:
         st.session_state.last_auto_bucket = current_bucket
         try:
             execute_scan_cycle(scheduled_ids, force_refresh=False)
@@ -610,7 +610,7 @@ elif auto_run_enabled and scheduled_ids:
 # --- Display Results ---
 if st.session_state.raw_results is not None:
     st.subheader("📊 Matched NFO Stocks")
-    if len(st.session_state.raw_results) &gt; 0:
+    if len(st.session_state.raw_results) > 0:
         df_display = build_display_table(
             st.session_state.raw_results, st.session_state.quotes_map
         )
@@ -618,15 +618,15 @@ if st.session_state.raw_results is not None:
         st.dataframe(styled_df, use_container_width=True, hide_index=True)
 
         st.subheader(
-            "🎯 Filtered Option Strikes (OI &gt; 600 | Vol &gt; 600 | Spread &lt; 2%)"
+            "🎯 Filtered Option Strikes (OI > 600 | Vol > 600 | Spread < 2%)"
         )
         if st.session_state.option_results:
             df_opts = build_option_table(st.session_state.option_results)
             st.dataframe(df_opts, use_container_width=True, hide_index=True)
         else:
             st.info(
-                "No option strikes met the liquidity (OI &gt; 600, Vol &gt; 600) and spread"
-                " (&lt; 2%) criteria."
+                "No option strikes met the liquidity (OI > 600, Vol > 600) and spread"
+                " (< 2%) criteria."
             )
     else:
         st.info("No NFO stocks matched the selected scanner conditions.")
@@ -635,6 +635,6 @@ if st.session_state.raw_results is not None:
 if auto_run_enabled:
     now_after = now_ist()
     # Keep polling between 09:29 and 15:02 IST so 09:30:02 and 15:00:02 are never missed
-    if dt_time(9, 29) &lt;= now_after.time() &lt;= dt_time(15, 2):
+    if dt_time(9, 29) <= now_after.time() <= dt_time(15, 2):
         time.sleep(1)
         st.rerun()
