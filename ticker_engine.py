@@ -1,4 +1,4 @@
-# ticker_engine.py — Closed-Candle Indicator Lock & Live Market Depth Volume Engine (IST, Closed-Candle & SMA Safe)
+# ticker_engine.py (Streamlit Cloud Edition - 150 Candles, IST Safe & Closed-Candle Lock)
 from datetime import datetime, time as dt_time
 import threading
 
@@ -31,7 +31,6 @@ def _to_naive_ist(ts) -> datetime:
 
 
 class LiveMarketEngine:
-
     def __init__(self, universe: dict, base_data: dict, access_token: str | None = None):
         self.universe = universe
         self.token_to_symbol = {tok: sym for sym, tok in universe.items()}
@@ -40,10 +39,7 @@ class LiveMarketEngine:
         self.lock = threading.Lock()
         self.candle_start_vol = {}
         self.candle_start_vol_15m = {}
-
-        # Compute initial closed-candle indicators immediately on startup
         self._initialize_closed_indicators()
-
         token = (access_token or getattr(config, "ACCESS_TOKEN", "") or "").strip()
         self.kws = KiteTicker(config.API_KEY, token)
         self.kws.on_ticks = self._on_ticks
@@ -52,7 +48,6 @@ class LiveMarketEngine:
         self.kws.on_error = self._on_error
 
     def _normalize_df_dates(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Converts all candle timestamps in df['date'] to naive IST so comparisons never mismatch."""
         out = df.copy()
         s = pd.to_datetime(out["date"])
         if getattr(s.dt, "tz", None) is not None:
@@ -63,10 +58,6 @@ class LiveMarketEngine:
         return out
 
     def _initialize_closed_indicators(self):
-        """
-        Ensures indicators and vol_sma_20 on startup are computed strictly up to
-        the last COMPLETED candle, dropping any in-progress current candle.
-        """
         now = _now_ist()
         curr_3m_time = now.replace(
             minute=(now.minute // 3) * 3, second=0, microsecond=0
@@ -74,7 +65,6 @@ class LiveMarketEngine:
         curr_15m_time = now.replace(
             minute=(now.minute // 15) * 15, second=0, microsecond=0
         )
-
         for sym, data in self.market_data.items():
             data.setdefault("bid_qty", 0)
             data.setdefault("offer_qty", 0)
@@ -109,21 +99,15 @@ class LiveMarketEngine:
                     data["15m"] = indicators.compute_3m_indicators(closed_15m)
 
     def _flush_closed_candles(self):
-        """
-        Forces any candle whose time window has ended to close and lock its indicators
-        (including vol_sma_20) before a scheduled scan runs, even if a stock had no tick at :00.
-        """
         now = _now_ist()
         if not (dt_time(9, 15) <= now.time() <= dt_time(15, 30)):
             return
-
         curr_3m_time = now.replace(
             minute=(now.minute // 3) * 3, second=0, microsecond=0
         )
         curr_15m_time = now.replace(
             minute=(now.minute // 15) * 15, second=0, microsecond=0
         )
-
         for sym, data in self.market_data.items():
             ltp = float(data.get("ltp", 0.0))
             day_vol = int(data.get("day_volume", 0))
@@ -151,14 +135,12 @@ class LiveMarketEngine:
         now = _now_ist()
         if not (dt_time(9, 15) <= now.time() <= dt_time(15, 30)):
             return
-
         candle_time_3m = now.replace(
             minute=(now.minute // 3) * 3, second=0, microsecond=0
         )
         candle_time_15m = now.replace(
             minute=(now.minute // 15) * 15, second=0, microsecond=0
         )
-
         with self.lock:
             for tick in ticks:
                 token = tick.get("instrument_token")
@@ -170,7 +152,6 @@ class LiveMarketEngine:
                 ohlc = tick.get("ohlc", {})
                 prev_close = float(ohlc.get("close", 0.0))
                 day_vol = int(tick.get("volume_traded", 0))
-
                 total_buy_qty = int(tick.get("total_buy_quantity", 0))
                 total_sell_qty = int(tick.get("total_sell_quantity", 0))
 
@@ -204,7 +185,6 @@ class LiveMarketEngine:
         df = self.market_data[symbol].get("df_3m")
         if df is None or df.empty:
             return
-
         last_idx = df.index[-1]
         last_dt = _to_naive_ist(df.loc[last_idx, "date"])
 
@@ -212,22 +192,16 @@ class LiveMarketEngine:
             df.loc[last_idx, "high"] = max(df.loc[last_idx, "high"], ltp)
             df.loc[last_idx, "low"] = min(df.loc[last_idx, "low"], ltp)
             df.loc[last_idx, "close"] = ltp
-
             if symbol not in self.candle_start_vol and day_vol > 0:
                 existing_vol = int(df.loc[last_idx, "volume"])
                 self.candle_start_vol[symbol] = max(0, day_vol - existing_vol)
-
             if symbol in self.candle_start_vol and day_vol >= self.candle_start_vol[symbol]:
-                current_3m_vol = max(0, day_vol - self.candle_start_vol[symbol])
-                df.loc[last_idx, "volume"] = current_3m_vol
+                df.loc[last_idx, "volume"] = max(0, day_vol - self.candle_start_vol[symbol])
         elif last_dt < candle_time:
             closed_df = df.copy()
             computed_3m = indicators.compute_3m_indicators(closed_df)
             self.market_data[symbol]["3m"] = computed_3m
-
-            closed_bar = closed_df.iloc[-1]
-            closed_vol = int(closed_bar["volume"])
-            self.market_data[symbol]["vol_3m"] = closed_vol
+            self.market_data[symbol]["vol_3m"] = int(closed_df.iloc[-1]["volume"])
 
             if day_vol > 0:
                 self.candle_start_vol[symbol] = day_vol
@@ -244,7 +218,7 @@ class LiveMarketEngine:
             }])
             self.market_data[symbol]["df_3m"] = pd.concat(
                 [df, new_row], ignore_index=True
-            ).iloc[-60:]
+            ).iloc[-150:]
 
     def _update_15m_closed_locked(
         self, symbol: str, candle_time: datetime, ltp: float, day_vol: int
@@ -252,7 +226,6 @@ class LiveMarketEngine:
         df_15 = self.market_data[symbol].get("df_15m")
         if df_15 is None or df_15.empty:
             return
-
         last_idx = df_15.index[-1]
         last_dt = _to_naive_ist(df_15.loc[last_idx, "date"])
 
@@ -260,12 +233,13 @@ class LiveMarketEngine:
             df_15.loc[last_idx, "high"] = max(df_15.loc[last_idx, "high"], ltp)
             df_15.loc[last_idx, "low"] = min(df_15.loc[last_idx, "low"], ltp)
             df_15.loc[last_idx, "close"] = ltp
-
             if symbol not in self.candle_start_vol_15m and day_vol > 0:
                 existing_vol = int(df_15.loc[last_idx, "volume"])
                 self.candle_start_vol_15m[symbol] = max(0, day_vol - existing_vol)
-
-            if symbol in self.candle_start_vol_15m and day_vol >= self.candle_start_vol_15m[symbol]:
+            if (
+                symbol in self.candle_start_vol_15m
+                and day_vol >= self.candle_start_vol_15m[symbol]
+            ):
                 df_15.loc[last_idx, "volume"] = max(
                     0, day_vol - self.candle_start_vol_15m[symbol]
                 )
@@ -310,11 +284,6 @@ class LiveMarketEngine:
         thread.start()
 
     def get_snapshot(self) -> dict:
-        """
-        Flushes closed candles and returns a snapshot where df_3m / df_15m
-        end strictly on the last CLOSED candle so downstream scanners never
-        read the newly opened 0-volume current candle for vol_3m or vol_sma_20.
-        """
         with self.lock:
             self._flush_closed_candles()
             now = _now_ist()
@@ -324,7 +293,6 @@ class LiveMarketEngine:
             curr_15m_time = now.replace(
                 minute=(now.minute // 15) * 15, second=0, microsecond=0
             )
-
             snapshot = {}
             for sym, data in self.market_data.items():
                 entry = dict(data)
