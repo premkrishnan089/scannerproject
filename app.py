@@ -1,6 +1,5 @@
 # app.py
 # Fast NFO Scanner Interface (Streamlit Cloud Edition with IST, Cached Engine & Sidebar Login)
-
 from datetime import datetime, time as dt_time, timedelta
 from urllib.parse import parse_qs, urlparse
 import html
@@ -16,7 +15,6 @@ except Exception:
 import pandas as pd
 import streamlit as st
 from kiteconnect import KiteConnect
-
 import config
 import data_engine
 import option_chain
@@ -49,17 +47,16 @@ def get_active_access_token() -> str:
 @st.cache_resource
 def get_cached_live_engine(access_token: str) -> LiveMarketEngine:
     """Keeps a single shared WebSocket engine alive across browser tabs/devices."""
-    engine = LiveMarketEngine(universe={}, base_data={}, access_token=access_token)
+    config.ACCESS_TOKEN = access_token
+    engine = LiveMarketEngine()
     engine.start()
     return engine
 
 
 def handle_zerodha_sidebar_login():
     st.sidebar.header("Zerodha Kite Login")
-
     api_key = str(getattr(config, "API_KEY", "") or "").strip()
     api_secret = str(getattr(config, "API_SECRET", "") or "").strip()
-
     if not api_key or not api_secret:
         st.sidebar.error(
             "Missing Kite API_KEY or API_SECRET in Streamlit Secrets / config.py."
@@ -107,7 +104,6 @@ def handle_zerodha_sidebar_login():
             if "request_token=" in raw_val:
                 parsed = urlparse(raw_val)
                 req_token = parse_qs(parsed.query).get("request_token", [""])[0]
-
             if not req_token:
                 st.error("Enter a valid redirect URL or request_token.")
             else:
@@ -185,7 +181,6 @@ def format_option_display(sym: str, opt: dict) -> str:
             else opt["Strike"]
         )
         return f"{sym} {str(opt['Expiry']).upper()} {strike_val} {opt['Side']}"
-
     raw_sym = opt.get("Option Symbol", "")
     match = re.match(
         r"^([A-Z0-9&-]+?)(\d{2}[A-Z]{3}|\d{5})(\d+(?:\.\d+)?)(CE|PE)$", raw_sym
@@ -291,11 +286,11 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
     if not st.session_state.market_data and not force_refresh and live_engine.market_data:
         with live_engine.lock:
             st.session_state.market_data = dict(live_engine.market_data)
-        st.session_state.loaded_level = {
-            "15m": any(d.get("15m") is not None for d in st.session_state.market_data.values()),
-            "day": any(d.get("day") is not None for d in st.session_state.market_data.values()),
-            "direction": "ALL",
-        }
+            st.session_state.loaded_level = {
+                "15m": any(d.get("15m") is not None for d in st.session_state.market_data.values()),
+                "day": any(d.get("day") is not None for d in st.session_state.market_data.values()),
+                "direction": "ALL",
+            }
 
     missing_universe = {
         sym: tok
@@ -305,7 +300,6 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
         or (need_upgrade_day and st.session_state.market_data[sym].get("day") is None)
     }
 
-    fetched_data = {}
     if missing_universe:
         log_with_time(f"Fetching historical snapshot for {len(missing_universe)} symbols...")
         progress_bar = st.progress(0, text="Fetching F&O market data...")
@@ -333,33 +327,13 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
             f"Historical snapshot ready ({len(st.session_state.market_data)} stocks)."
         )
 
-        # CHANGED: update the live engine only when new data was actually fetched
-        # (stocks under the LTP gate are never stored, so missing_universe is never empty).
         if fetched_data:
             filtered_universe = {
                 sym: universe[sym]
                 for sym in st.session_state.market_data
                 if sym in universe
             }
-            with live_engine.lock:
-                live_engine.market_data = st.session_state.market_data
-                live_engine.universe = filtered_universe
-                live_engine.token_to_symbol = {
-                    tok: sym for sym, tok in filtered_universe.items()
-                }
-                live_engine.tokens = list(filtered_universe.values())
-                live_engine.candle_start_vol.clear()
-                live_engine.candle_start_vol_15m.clear()
-                live_engine._initialize_closed_indicators()
-
-            if getattr(live_engine, "kws", None) is not None and live_engine.tokens:
-                try:
-                    live_engine.kws.subscribe(live_engine.tokens)
-                    live_engine.kws.set_mode(
-                        live_engine.kws.MODE_FULL, live_engine.tokens
-                    )
-                except Exception:
-                    pass
+            live_engine.update_universe(filtered_universe, st.session_state.market_data)
 
     if not st.session_state.market_data:
         st.info("No NFO stocks matched the pre-filter criteria.")
@@ -375,7 +349,6 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
             sample_info = f"{sample_sym} LTP={d.get('ltp')}, 3mVol={d.get('vol_3m')}"
         else:
             sample_info = "Empty"
-
         log_with_time(f"[App Run] Live snapshot stocks: {len(active_data)} | Sample: {sample_info}")
 
         st.session_state.quotes_map = {
@@ -392,7 +365,6 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
             active_data,
             selected_ids=target_scanner_ids,
         )
-
         st.session_state.raw_results = [
             res
             for res in raw_matches
@@ -476,9 +448,8 @@ if auto_run_enabled:
         st.sidebar.info(f"Active Window Scanners: {scheduled_ids}")
     else:
         st.sidebar.warning("Outside Scheduled Window (09:30 - 15:00 IST)")
-
-if st.session_state.last_scan_time:
-    st.sidebar.caption(f"Last Scan (IST): **{st.session_state.last_scan_time}**")
+    if st.session_state.last_scan_time:
+        st.sidebar.caption(f"Last Scan (IST): **{st.session_state.last_scan_time}**")
 
 st.sidebar.divider()
 st.sidebar.header("Manual Scanners")
@@ -559,7 +530,6 @@ if st.session_state.raw_results is not None:
 
 if auto_run_enabled:
     now_after = now_ist()
-    # CHANGED: start polling from 09:00 so an early-opened page still auto-runs at 09:30
     if dt_time(9, 0) <= now_after.time() <= dt_time(15, 2):
         next_trig = get_next_3m_trigger_time(now_after)
         secs_left = (next_trig - now_after).total_seconds()
