@@ -1,4 +1,5 @@
 # scanner_engine.py
+
 from datetime import datetime, time as dt_time
 
 try:
@@ -30,7 +31,6 @@ PRIMARY_SCANNERS = {
     "Volume Break Down",
 }
 SECONDARY_SCANNERS = {"Third CE", "Third PE"}
-
 FIRST_SCANNERS_CUTOFF = dt_time(11, 0, 59)
 
 
@@ -66,6 +66,16 @@ def _extract_latest_values(
     c3 = df_3m.iloc[-1]
     c15 = df_15m.iloc[-1]
 
+    close_3m = float(c3["close"])
+    ltp = stock_data.get("ltp")
+    live_ltp = (
+        float(ltp) if (ltp is not None and float(ltp) > 0) else close_3m
+    )
+
+    # Pre-filter: skip stocks with LTP of 100 or below
+    if live_ltp <= 100.0:
+        return None
+
     required_3m = ["vwap", "ema_9", "ema_21", "vol_sma_20"]
     required_15m = ["vwap", "ema_9", "ema_21"]
     if not all(col in df_3m.columns for col in required_3m):
@@ -76,9 +86,7 @@ def _extract_latest_values(
     if "vol_sma_20" in df_15m.columns and pd.notna(c15["vol_sma_20"]):
         vsma15 = float(c15["vol_sma_20"])
     else:
-        vsma15 = float(
-            df_15m["volume"].rolling(window=20, min_periods=1).mean().iloc[-1]
-        )
+        vsma15 = float(df_15m["volume"].tail(20).mean())
 
     if "orb_high_15m" in df_3m.columns and pd.notna(c3["orb_high_15m"]):
         orb_high = float(c3["orb_high_15m"])
@@ -87,17 +95,9 @@ def _extract_latest_values(
         orb_high = float(df_15m.iloc[-1]["high"])
         orb_low = float(df_15m.iloc[-1]["low"])
 
-    close_3m = float(c3["close"])
     close_15m = float(c15["close"])
-
-    # ക്ലോസ്സ്ഡ് 3m, 15m ക്യാൻഡിൽ ഡാറ്റാഫ്രെയിമിൽ നിന്നുള്ള വോളിയം നേരിട്ട് എടുക്കുന്നു
     vol_3m = float(c3["volume"])
     vol_15m = float(c15["volume"])
-
-    ltp = stock_data.get("ltp")
-    live_ltp = (
-        float(ltp) if (ltp is not None and float(ltp) > 0) else close_3m
-    )
     pct_chg = float(stock_data.get("pct_change") or 0.0)
 
     vals = {
@@ -316,10 +316,6 @@ def evaluate_symbol(vals: dict, selected_ids: set[int]) -> list[str]:
 
 
 def apply_scanner_priority(results: list[dict]) -> list[dict]:
-    """
-    If any of the 6 primary scanners returned a match, exclude Third CE / Third PE.
-    Third CE / Third PE are returned only when primary scanners have no matches.
-    """
     has_primary = any(
         r.get("Scanner") in PRIMARY_SCANNERS for r in results
     )
