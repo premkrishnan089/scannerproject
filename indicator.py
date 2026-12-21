@@ -2,7 +2,6 @@
 import numpy as np
 import pandas as pd
 
-
 def add_ema(df: pd.DataFrame, period: int, col: str = "close") -> pd.Series:
     return df[col].ewm(span=period, adjust=False).mean()
 
