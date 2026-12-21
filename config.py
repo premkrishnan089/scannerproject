@@ -3,7 +3,6 @@
 import os
 import streamlit as st
 
-
 def _get_secret_or_default(key: str, default: str = "") -> str:
     try:
         return str(st.secrets.get(key, default)).strip()
