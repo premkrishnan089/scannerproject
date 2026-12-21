@@ -3,10 +3,21 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
 import threading
 import time
-from zoneinfo import ZoneInfo
+try:
+    from zoneinfo import ZoneInfo
+    IST = ZoneInfo("Asia/Kolkata")
+except Exception:
+    IST = None
+
 import pandas as pd
 
-IST = ZoneInfo("Asia/Kolkata")
+
+def now_ist() -> datetime:
+    if IST is not None:
+        return datetime.now(IST).replace(tzinfo=None)
+    return datetime.now()
+
+
 _rate_limiter_lock = threading.Lock()
 _last_call_time = 0.0
 
@@ -17,14 +28,15 @@ TYPE_PRIORITY = {
     "OTM-1": 4,
 }
 
-# NSE Trading Holidays (2026 & 2027 പ്രധാന അവധി ദിവസങ്ങൾ)
+# NSE Trading Holidays (2026 & 2027)
 NSE_HOLIDAYS: set[date] = {
-    # 2026
     date(2026, 1, 26),   # Republic Day
     date(2026, 12, 25),  # Christmas
-    # 2027
     date(2027, 1, 26),   # Republic Day
 }
+
+_prev_day_oi_cache: dict[int, int] = {}
+_prev_oi_cache_date: str | None = None
 
 
 def _rate_limited_call(func, *args, **kwargs):
@@ -38,16 +50,8 @@ def _rate_limited_call(func, *args, **kwargs):
     return func(*args, **kwargs)
 
 
-def now_ist() -> datetime:
-    return datetime.now(IST).replace(tzinfo=None)
-
-
 def today_ist() -> date:
     return now_ist().date()
-
-
-_prev_day_oi_cache: dict[int, int] = {}
-_prev_oi_cache_date: str | None = None
 
 
 def count_trading_days(start_date: date, end_date: date) -> int:
@@ -67,29 +71,23 @@ def load_nfo_options_map(kite) -> dict:
     df = pd.DataFrame(instruments)
     df = df[df["segment"] == "NFO-OPT"].copy()
     df["expiry"] = pd.to_datetime(df["expiry"]).dt.date
-
     today = today_ist()
     df = df[df["expiry"] >= today]
 
     options_map = {}
-
     for name, group in df.groupby("name"):
         expiries = sorted(group["expiry"].unique())
         if not expiries:
             continue
-
         nearest_expiry = expiries[0]
         trading_days_left = count_trading_days(today, nearest_expiry)
-
         target_expiries = [nearest_expiry]
-        # എക്സ്പയറിക്ക് 2 ട്രേഡിംഗ് ദിവസം മുമ്പ് തൊട്ട് എക്സ്പയറി ഡേ വരെ
         if trading_days_left <= 2 and len(expiries) > 1:
             target_expiries.append(expiries[1])
 
         options_map[name] = {}
         for sel_exp in target_expiries:
             exp_df = group[group["expiry"] == sel_exp]
-
             ce_dict = {}
             pe_dict = {}
             for _, row in exp_df.iterrows():
@@ -113,7 +111,6 @@ def load_nfo_options_map(kite) -> dict:
                     "CE": ce_dict,
                     "PE": pe_dict,
                 }
-
     return options_map
 
 
@@ -122,10 +119,8 @@ def select_candidate_strikes(
 ) -> list[tuple[float, str]]:
     if not strikes:
         return []
-
     atm_idx = min(range(len(strikes)), key=lambda i: abs(strikes[i] - ltp))
     candidates = []
-
     if side == "CE":
         offsets = [(0, "ATM"), (-1, "ITM-1"), (-2, "ITM-2"), (1, "OTM-1")]
     else:
@@ -135,11 +130,10 @@ def select_candidate_strikes(
         idx = atm_idx + offset
         if 0 <= idx < len(strikes):
             candidates.append((strikes[idx], label))
-
     return candidates
 
 
-def _fetch_single_oi(kite, token: int, today_date: date) -> tuple[int, int]:
+def _fetch_single_oi(kite, token: int, today_date: date) -> tuple[int, int, bool]:
     try:
         now = now_ist()
         records = _rate_limited_call(
@@ -151,15 +145,16 @@ def _fetch_single_oi(kite, token: int, today_date: date) -> tuple[int, int]:
             continuous=False,
             oi=True,
         )
+        prev = 0
         if records:
             past_records = [
                 r for r in records if pd.to_datetime(r["date"]).date() < today_date
             ]
             if past_records:
-                return token, int(past_records[-1].get("oi") or 0)
+                prev = int(past_records[-1].get("oi") or 0)
+        return token, prev, True
     except Exception:
-        pass
-    return token, 0
+        return token, 0, False
 
 
 def _preload_all_oi_concurrently(
@@ -167,7 +162,6 @@ def _preload_all_oi_concurrently(
 ) -> dict[int, int]:
     global _prev_day_oi_cache, _prev_oi_cache_date
     today_str = today_date.isoformat()
-
     if _prev_oi_cache_date != today_str:
         _prev_day_oi_cache.clear()
         _prev_oi_cache_date = today_str
@@ -180,9 +174,9 @@ def _preload_all_oi_concurrently(
                 for tok in missing_tokens
             ]
             for future in as_completed(futures):
-                token, oi_val = future.result()
-                _prev_day_oi_cache[token] = oi_val
-
+                token, oi_val, ok = future.result()
+                if ok:
+                    _prev_day_oi_cache[token] = oi_val
     return _prev_day_oi_cache
 
 
@@ -197,7 +191,6 @@ def _apply_strike_priority_filters(filtered_options: list[dict]) -> list[dict]:
         rows.sort(key=lambda r: TYPE_PRIORITY.get(r["Type"], 99))
         has_itm1 = any(r["Type"] == "ITM-1" for r in rows)
         otm_added = False
-
         for r in rows:
             mtype = r["Type"]
             if mtype == "ITM-2" and has_itm1:
@@ -207,7 +200,6 @@ def _apply_strike_priority_filters(filtered_options: list[dict]) -> list[dict]:
                     continue
                 otm_added = True
             cleaned.append(r)
-
     return cleaned
 
 
@@ -226,29 +218,27 @@ def fetch_and_filter_options(
     stock_quote_keys = []
     meta_lookup: dict[str, list[dict]] = {}
     seen_meta = set()
-    all_tokens_to_fetch = set()
 
     for item in scanner_results:
         sym = item["Symbol"]
         ltp = float(item["LTP"])
         scanner_name = item.get("Scanner", "")
         side = (
-            "PE" if "PE" in scanner_name or "Break Down" in scanner_name else "CE"
+            "PE"
+            if "PE" in scanner_name or "Break Down" in scanner_name
+            else "CE"
         )
-
         stock_quote_keys.append(f"NSE:{sym}")
-
         sym_opts_per_exp = options_map.get(sym) if options_map else {}
         if not sym_opts_per_exp:
             continue
 
-        for exp_date_str, sym_opts in sym_opts_per_exp.items():
+        for _, sym_opts in sym_opts_per_exp.items():
             candidates = select_candidate_strikes(sym_opts["strikes"], ltp, side)
             for strike, moneyness in candidates:
                 opt_info = sym_opts[side].get(strike)
                 opp_side = "PE" if side == "CE" else "CE"
                 opp_info = sym_opts[opp_side].get(strike)
-
                 if not opt_info or not opp_info:
                     continue
 
@@ -259,11 +249,6 @@ def fetch_and_filter_options(
 
                 opt_quote_keys.append(q_key)
                 opt_quote_keys.append(opp_q_key)
-
-                active_tok = opt_info["instrument_token"]
-                opp_tok = opp_info["instrument_token"]
-                all_tokens_to_fetch.add(active_tok)
-                all_tokens_to_fetch.add(opp_tok)
 
                 meta_key = (q_key, scanner_name)
                 if meta_key in seen_meta:
@@ -278,9 +263,9 @@ def fetch_and_filter_options(
                     "Strike": strike,
                     "Type": moneyness,
                     "Option Symbol": tsym,
-                    "Token": active_tok,
+                    "Token": opt_info["instrument_token"],
                     "Opp Option Key": opp_q_key,
-                    "Opp Token": opp_tok,
+                    "Opp Token": opp_info["instrument_token"],
                     "Lot Size": opt_info["lot_size"],
                     "Expiry": opt_info["expiry"],
                 })
@@ -302,19 +287,14 @@ def fetch_and_filter_options(
         s_offer = int(sq.get("sell_quantity") or 0)
         if s_bid == 0 and s_offer == 0:
             s_depth = sq.get("depth", {})
-            s_bid = sum(
-                int(lvl.get("quantity") or 0) for lvl in s_depth.get("buy", [])
-            )
-            s_offer = sum(
-                int(lvl.get("quantity") or 0) for lvl in s_depth.get("sell", [])
-            )
+            s_bid = sum(int(lvl.get("quantity") or 0) for lvl in s_depth.get("buy", []))
+            s_offer = sum(int(lvl.get("quantity") or 0) for lvl in s_depth.get("sell", []))
         underlying_depth[sym] = {
             "bid_qty": s_bid,
             "offer_qty": s_offer,
             "ltp": float(sq.get("last_price") or 0.0),
         }
 
-    # ലിക്വിഡിറ്റി ഫിൽട്ടർ പാസ്സാകുന്ന സ്ട്രൈക്കുകളുടെ മാത്രം മുൻ ദിവസത്തെ OI എടുക്കുന്നു (കൂടുതൽ വേഗതയ്ക്ക്)
     valid_candidates = []
     tokens_needed_for_valid = set()
 
@@ -322,7 +302,6 @@ def fetch_and_filter_options(
         metas = meta_lookup.get(q_key, [])
         if not metas:
             continue
-
         q = live_quotes.get(q_key)
         if not q:
             continue
@@ -331,7 +310,6 @@ def fetch_and_filter_options(
         opt_ltp = float(q.get("last_price") or 0.0)
         oi_qty = int(q.get("oi") or 0)
         volume_qty = int(q.get("volume") or 0)
-
         oi_lots = oi_qty // lot_size
         volume_lots = volume_qty // lot_size
 
@@ -352,7 +330,6 @@ def fetch_and_filter_options(
             if sell_depth and (sell_depth[0].get("price") or 0) > 0
             else 0.0
         )
-
         if best_ask <= 0 or best_bid <= 0 or best_ask < best_bid:
             continue
 
@@ -365,7 +342,6 @@ def fetch_and_filter_options(
         if opt_bid_qty == 0 and opt_offer_qty == 0:
             opt_bid_qty = sum(int(lvl.get("quantity") or 0) for lvl in buy_depth)
             opt_offer_qty = sum(int(lvl.get("quantity") or 0) for lvl in sell_depth)
-
         if opt_bid_qty <= 0 or opt_offer_qty <= 0:
             continue
 
@@ -413,7 +389,6 @@ def fetch_and_filter_options(
         for meta in metas:
             u_info = underlying_depth.get(meta["Stock"], {})
             stock_ltp = u_info.get("ltp") or meta["Stock LTP"]
-
             filtered_options.append({
                 "Stock": meta["Stock"],
                 "Scanner": meta["Scanner"],
