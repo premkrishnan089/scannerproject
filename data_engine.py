@@ -1,4 +1,5 @@
 # data_engine.py
+
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 import threading
@@ -42,6 +43,16 @@ class _RateLimiter:
 
 
 _kite_limiter = _RateLimiter(max_per_sec=2.95)
+
+
+def _to_naive_ist_ts(ts):
+    """Convert a timestamp to a timezone-naive IST timestamp."""
+    ts = pd.to_datetime(ts)
+    if getattr(ts, "tzinfo", None) is not None:
+        if IST is not None:
+            ts = ts.tz_convert(IST)
+        ts = ts.tz_localize(None)
+    return ts
 
 
 def get_kite_client(access_token: str = None) -> KiteConnect:
@@ -126,9 +137,15 @@ def _fetch_historical_safe(
             )
             if not records:
                 return pd.DataFrame()
+
             df = pd.DataFrame(records)
             if "date" in df.columns:
-                df["date"] = pd.to_datetime(df["date"]).dt.tz_localize(None)
+                s = pd.to_datetime(df["date"])
+                if getattr(s.dt, "tz", None) is not None:
+                    if IST is not None:
+                        s = s.dt.tz_convert(IST)
+                    s = s.dt.tz_localize(None)
+                df["date"] = s
                 df = df.sort_values("date").reset_index(drop=True)
             return df
         except Exception as e:
@@ -174,11 +191,12 @@ def fetch_symbol_data(
     if df_3m.empty or len(df_3m) < 26:
         return result
 
-    # നിലവിലെ 3m ക്യാൻഡിൽ (incomplete) ആണെങ്കിൽ മാത്രം ഒഴിവാക്കുക
+    # Drop the current (incomplete) 3m candle, keep only closed candles
     curr_3m_time = now.replace(
         minute=(now.minute // 3) * 3, second=0, microsecond=0
     )
-    last_dt_3m = pd.to_datetime(df_3m.iloc[-1]["date"]).replace(tzinfo=None)
+    last_dt_3m = _to_naive_ist_ts(df_3m.iloc[-1]["date"])
+
     if last_dt_3m >= curr_3m_time and len(df_3m) > 1:
         closed_df_3m = df_3m.iloc[:-1].copy().reset_index(drop=True)
     else:
@@ -186,7 +204,6 @@ def fetch_symbol_data(
 
     latest_close = float(closed_df_3m.iloc[-1].get("close") or 0.0)
     effective_ltp = initial_ltp if initial_ltp > 0 else latest_close
-
     if effective_ltp <= MIN_LTP_GATE:
         return result
 
@@ -210,7 +227,8 @@ def fetch_symbol_data(
             curr_15m_time = now.replace(
                 minute=(now.minute // 15) * 15, second=0, microsecond=0
             )
-            last_dt_15m = pd.to_datetime(df_15m.iloc[-1]["date"]).replace(tzinfo=None)
+            last_dt_15m = _to_naive_ist_ts(df_15m.iloc[-1]["date"])
+
             if last_dt_15m >= curr_15m_time and len(df_15m) > 1:
                 closed_df_15m = df_15m.iloc[:-1].copy().reset_index(drop=True)
             else:
