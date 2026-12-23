@@ -292,6 +292,9 @@ def format_alert_message(
     pct_chg: float,
     strikes: list[dict],
     stock_ok: bool,
+    candle_time: str | None = None,
+    candle_close: float | None = None,
+    candle_vol: int | None = None,
 ) -> str:
     safe_sym = html.escape(str(symbol))
     safe_sc = html.escape(str(scanner))
@@ -301,6 +304,18 @@ def format_alert_message(
         f"<b>{safe_sc}</b>",
         f"Stock: <b>{safe_sym}</b> | LTP: {ltp:.2f} ({pct_chg:+.2f}%){grade_suffix}",
     ]
+
+    # Add 3m candle details if available
+    c_parts = []
+    if candle_time:
+        c_parts.append(f"3m Time: {html.escape(str(candle_time))}")
+    if candle_close is not None:
+        c_parts.append(f"3m Close: {float(candle_close):.2f}")
+    if candle_vol is not None:
+        c_parts.append(f"3m Vol: {int(candle_vol):,}")
+
+    if c_parts:
+        lines.append(" | ".join(c_parts))
 
     if strikes:
         lines.append("━━━━━━━━━━━━━━━━━━━")
@@ -393,7 +408,25 @@ def format_and_send_telegram_alerts(
             q.get("pct_change") if "pct_change" in q else res.get("% Chg", 0.0)
         )
 
-        msg = format_alert_message(scanner, sym, ltp, pct_chg, best_strikes, stock_ok)
+        # Extract 3-minute candle data from scanner result dictionary
+        candle_time = res.get("3m Time") or res.get("Candle Time")
+        raw_close = res.get("3m Close") if "3m Close" in res else res.get("Close")
+        raw_vol = res.get("3m Vol") if "3m Vol" in res else res.get("Volume")
+
+        candle_close = float(raw_close) if raw_close is not None else None
+        candle_vol = int(raw_vol) if raw_vol is not None else None
+
+        msg = format_alert_message(
+            scanner,
+            sym,
+            ltp,
+            pct_chg,
+            best_strikes,
+            stock_ok,
+            candle_time=candle_time,
+            candle_close=candle_close,
+            candle_vol=candle_vol,
+        )
         if send_telegram_alert(msg):
             mark_alert_sent(scanner, sym, now_ts)
             sent_alerts.add((sym, scanner, get_current_3m_bucket()))
