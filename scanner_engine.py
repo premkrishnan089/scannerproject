@@ -109,7 +109,11 @@ def _extract_latest_values(
     else:
         vsma15 = float(df_15m["volume"].tail(20).mean())
 
-    if "orb_high_15m" in df_3m.columns and pd.notna(c3["orb_high_15m"]):
+    # Prefer cached ORB levels from stock_data (saved at 09:30), fallback to df_3m
+    if stock_data.get("orb_high") is not None and stock_data.get("orb_low") is not None:
+        orb_high = float(stock_data["orb_high"])
+        orb_low = float(stock_data["orb_low"])
+    elif "orb_high_15m" in df_3m.columns and pd.notna(c3["orb_high_15m"]):
         orb_high = float(c3["orb_high_15m"])
         orb_low = float(c3["orb_low_15m"])
     else:
@@ -214,7 +218,7 @@ def evaluate_symbol(vals: dict, selected_ids: set[int]) -> list[str]:
             and (vwap3 > e9_3)
             and (e9_3 > e21_3)
             and (c3 < vwap3 * 1.03)
-            and (v3 > vsma3 * 1.2)
+            and (v3 > vsma3 * 1.1)
             and (v3 > 50000)
             and (c3 > orb_high)
         )
@@ -228,7 +232,7 @@ def evaluate_symbol(vals: dict, selected_ids: set[int]) -> list[str]:
             and (vwap3 < e9_3)
             and (e9_3 < e21_3)
             and (c3 > vwap3 * 0.97)
-            and (v3 > vsma3 * 1.2)
+            and (v3 > vsma3 * 1.1)
             and (v3 > 50000)
             and (c3 < orb_low)
         )
@@ -240,7 +244,7 @@ def evaluate_symbol(vals: dict, selected_ids: set[int]) -> list[str]:
         cond_3m = (
             (e9_3 > e21_3)
             and (c3 > vwap3)
-            and (v3 > vsma3 * 1.2)
+            and (v3 > vsma3 * 1.1)
             and (v3 > 50000)
             and (c3 < e9_3 * 1.03)
             and (c3 > orb_high)
@@ -253,7 +257,7 @@ def evaluate_symbol(vals: dict, selected_ids: set[int]) -> list[str]:
         cond_3m = (
             (c3 < vwap3)
             and (e9_3 < e21_3)
-            and (v3 > vsma3 * 1.2)
+            and (v3 > vsma3 * 1.1)
             and (v3 > 50000)
             and (c3 > e9_3 * 0.97)
             and (c3 < orb_low)
@@ -268,12 +272,12 @@ def evaluate_symbol(vals: dict, selected_ids: set[int]) -> list[str]:
             and (e9_3 > e21_3)
             and (e21_3 > vwap3)
             and (c3 < e9_3 * 1.03)
-            and (v3 > vsma3 * 1.2)
+            and (v3 > vsma3 * 1.1)
             and (v3 > 50000)
             and (c3 > orb_high)
         )
         cond_15m = (
-            (v15 > vsma15 * 1.2) and (c15 > vwap15) and (e9_15 > e21_15)
+            (v15 > vsma15 * 1.1) and (c15 > vwap15) and (e9_15 > e21_15)
         )
         if cond_3m and cond_15m:
             matches.append("Third CE Plus")
@@ -284,12 +288,12 @@ def evaluate_symbol(vals: dict, selected_ids: set[int]) -> list[str]:
             and (e9_3 < e21_3)
             and (e21_3 < vwap3)
             and (c3 > e9_3 * 0.97)
-            and (v3 > vsma3 * 1.2)
+            and (v3 > vsma3 * 1.1)
             and (v3 > 50000)
             and (c3 < orb_low)
         )
         cond_15m = (
-            (v15 > vsma15 * 1.2) and (c15 < vwap15) and (e9_15 < e21_15)
+            (v15 > vsma15 * 1.1) and (c15 < vwap15) and (e9_15 < e21_15)
         )
         if cond_3m and cond_15m:
             matches.append("Third PE Plus")
@@ -306,7 +310,7 @@ def evaluate_symbol(vals: dict, selected_ids: set[int]) -> list[str]:
         cond_3m = (
             (e9_3 > e21_3)
             and (c3 > vwap3)
-            and (v3 > vsma3 * 1.2)
+            and (v3 > vsma3 * 1.1)
             and (v3 > 30000)
             and (c3 > orb_high)
         )
@@ -326,7 +330,7 @@ def evaluate_symbol(vals: dict, selected_ids: set[int]) -> list[str]:
         cond_3m = (
             (c3 < vwap3)
             and (e9_3 < e21_3)
-            and (v3 > vsma3 * 1.2)
+            and (v3 > vsma3 * 1.1)
             and (v3 > 30000)
             and (c3 < orb_low)
         )
