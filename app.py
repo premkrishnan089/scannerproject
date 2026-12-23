@@ -24,7 +24,7 @@ from ticker_engine import LiveMarketEngine
 
 st.set_page_config(page_title="NFO Stock & Option Scanner", layout="wide")
 
-TRIGGER_SECOND = 4
+TRIGGER_SECOND = 15
 
 
 def now_ist() -> datetime:
