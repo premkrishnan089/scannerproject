@@ -24,7 +24,7 @@ from ticker_engine import LiveMarketEngine
 
 st.set_page_config(page_title="NFO Stock & Option Scanner", layout="wide")
 
-TRIGGER_SECOND = 2
+TRIGGER_SECOND = 4
 
 
 def now_ist() -> datetime:
@@ -219,6 +219,8 @@ def build_display_table(results: list, quotes_map: dict) -> pd.DataFrame:
             "Change %": f"({pct_change:+.2f}%)",
             "Bid Qty": f"{bid_qty:,}",
             "Offer Qty": f"{offer_qty:,}",
+            "3m Time": item.get("3m Time", "-"),
+            "3m Close": f"{item.get('3m Close', 0.0):.2f}",
             "3m Vol": f"{item.get('3m Vol', 0):,}",
         })
         serial_no += 1
@@ -255,6 +257,31 @@ def style_change_col(val):
     elif isinstance(val, str) and val.startswith("(-"):
         return "color: #ff4b4b; font-weight: 600;"
     return ""
+
+
+def _cache_orb_levels(active_data: dict):
+    """Store 09:15-09:30 ORB high/low per symbol once available for the day."""
+    today_key = now_ist().strftime("%Y-%m-%d")
+    if st.session_state.get("orb_cache_date") != today_key:
+        st.session_state.orb_levels = {}
+        st.session_state.orb_cache_date = today_key
+
+    orb_levels = st.session_state.orb_levels
+    for sym, d in active_data.items():
+        if sym in orb_levels:
+            continue
+        df_3m = d.get("3m")
+        if isinstance(df_3m, pd.DataFrame) and len(df_3m) > 0:
+            if "orb_high_15m" in df_3m.columns and "orb_low_15m" in df_3m.columns:
+                c3 = df_3m.iloc[-1]
+                if pd.notna(c3["orb_high_15m"]) and pd.notna(c3["orb_low_15m"]):
+                    orb_levels[sym] = {
+                        "orb_high": float(c3["orb_high_15m"]),
+                        "orb_low": float(c3["orb_low_15m"]),
+                    }
+        if sym in orb_levels:
+            d["orb_high"] = orb_levels[sym]["orb_high"]
+            d["orb_low"] = orb_levels[sym]["orb_low"]
 
 
 def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
@@ -343,6 +370,10 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
         live_snapshot = live_engine.get_snapshot()
         active_data = live_snapshot if live_snapshot else st.session_state.market_data
 
+        # Cache ORB levels once 09:30 candle closes & attach to active_data
+        if now_ist().time() >= dt_time(9, 30):
+            _cache_orb_levels(active_data)
+
         sample_sym = next(iter(active_data), None)
         if sample_sym:
             d = active_data[sample_sym]
@@ -426,6 +457,8 @@ for key, default in [
     ("last_auto_bucket", None),
     ("last_scan_time", None),
     ("kite_access_token", ""),
+    ("orb_levels", {}),
+    ("orb_cache_date", None),
 ]:
     if key not in st.session_state:
         st.session_state[key] = default
