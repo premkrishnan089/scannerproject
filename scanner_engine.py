@@ -44,6 +44,17 @@ def is_first_scanner_window() -> bool:
     return _now_ist_time() <= FIRST_SCANNERS_CUTOFF
 
 
+def _format_candle_time(raw_dt) -> str:
+    if raw_dt is None:
+        return ""
+    if isinstance(raw_dt, (pd.Timestamp, datetime)):
+        return raw_dt.strftime("%H:%M")
+    try:
+        return pd.to_datetime(raw_dt).strftime("%H:%M")
+    except Exception:
+        return str(raw_dt)
+
+
 def _extract_latest_values(
     stock_data: dict, need_day: bool = False
 ) -> dict | None:
@@ -65,6 +76,16 @@ def _extract_latest_values(
 
     c3 = df_3m.iloc[-1]
     c15 = df_15m.iloc[-1]
+
+    # Extract 3m candle timestamp (supports 'date' column or DatetimeIndex)
+    raw_c3_time = None
+    if "date" in df_3m.columns:
+        raw_c3_time = c3["date"]
+    elif "timestamp" in df_3m.columns:
+        raw_c3_time = c3["timestamp"]
+    else:
+        raw_c3_time = df_3m.index[-1]
+    candle_time_3m = _format_candle_time(raw_c3_time)
 
     close_3m = float(c3["close"])
     ltp = stock_data.get("ltp")
@@ -104,6 +125,7 @@ def _extract_latest_values(
         "live_ltp": live_ltp,
         "pct_change": pct_chg,
         "close_3m": close_3m,
+        "candle_time_3m": candle_time_3m,
         "vwap_3m": float(c3["vwap"]),
         "ema9_3m": float(c3["ema_9"]),
         "ema21_3m": float(c3["ema_21"]),
@@ -120,7 +142,7 @@ def _extract_latest_values(
         "has_day": False,
     }
 
-    if any(np.isnan(v) for k, v in vals.items() if k != "has_day"):
+    if any(np.isnan(v) for k, v in vals.items() if k not in ("has_day", "candle_time_3m")):
         return None
 
     df_day = (
@@ -355,6 +377,8 @@ def run_all_scanners(
                     "Scanner": name,
                     "LTP": round(vals["live_ltp"], 2),
                     "% Chg": round(vals["pct_change"], 2),
+                    "3m Time": vals["candle_time_3m"],
+                    "3m Close": round(vals["close_3m"], 2),
                     "3m Vol": int(vals["vol_3m"]),
                 }
             )
