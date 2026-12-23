@@ -27,6 +27,16 @@ def _now_ist() -> datetime:
     return datetime.now()
 
 
+def _to_naive_ist_ts(ts):
+    """Convert a timestamp to a timezone-naive IST timestamp."""
+    ts = pd.to_datetime(ts)
+    if getattr(ts, "tzinfo", None) is not None:
+        if IST is not None:
+            ts = ts.tz_convert(IST)
+        ts = ts.tz_localize(None)
+    return ts
+
+
 class _RateLimiter:
     def __init__(self, max_per_sec: float = 2.95):
         self.min_interval = 1.0 / max_per_sec
@@ -43,16 +53,6 @@ class _RateLimiter:
 
 
 _kite_limiter = _RateLimiter(max_per_sec=2.95)
-
-
-def _to_naive_ist_ts(ts):
-    """Convert a timestamp to a timezone-naive IST timestamp."""
-    ts = pd.to_datetime(ts)
-    if getattr(ts, "tzinfo", None) is not None:
-        if IST is not None:
-            ts = ts.tz_convert(IST)
-        ts = ts.tz_localize(None)
-    return ts
 
 
 def get_kite_client(access_token: str = None) -> KiteConnect:
@@ -163,6 +163,7 @@ def fetch_symbol_data(
     quote_info: dict = None,
     need_15m: bool = False,
     need_day: bool = False,
+    expected_closed_3m: datetime = None,
 ) -> dict:
     now = _now_ist()
     quote_info = quote_info or {}
@@ -173,7 +174,7 @@ def fetch_symbol_data(
         "token": token,
         "ltp": initial_ltp,
         "pct_change": quote_info.get("pct_change", 0.0),
-        "day_volume": quote_info.get("volume", 0),
+        "day_volume": int(quote_info.get("volume") or 0),
         "df_3m": None,
         "df_15m": None,
         "3m": None,
@@ -191,7 +192,6 @@ def fetch_symbol_data(
     if df_3m.empty or len(df_3m) < 26:
         return result
 
-    # Drop the current (incomplete) 3m candle, keep only closed candles
     curr_3m_time = now.replace(
         minute=(now.minute // 3) * 3, second=0, microsecond=0
     )
@@ -201,6 +201,12 @@ def fetch_symbol_data(
         closed_df_3m = df_3m.iloc[:-1].copy().reset_index(drop=True)
     else:
         closed_df_3m = df_3m.copy().reset_index(drop=True)
+
+    # Verify the just-closed 3m candle has arrived from Kite if requested
+    if expected_closed_3m is not None and not closed_df_3m.empty:
+        latest_closed_dt = _to_naive_ist_ts(closed_df_3m.iloc[-1]["date"])
+        if latest_closed_dt < expected_closed_3m:
+            return result
 
     latest_close = float(closed_df_3m.iloc[-1].get("close") or 0.0)
     effective_ltp = initial_ltp if initial_ltp > 0 else latest_close
@@ -307,3 +313,50 @@ def fetch_market_snapshot(
                 progress_callback(completed, total, symbol)
 
     return market_data
+
+
+def refresh_matched_symbols(
+    kite: KiteConnect,
+    matched_symbols: list[str],
+    universe: dict,
+    quotes_map: dict,
+    need_15m: bool = True,
+    need_day: bool = False,
+    max_workers: int = 5,
+) -> dict:
+    """
+    Re-fetch official 3m/15m/day candles from Kite Historical API for matched
+    symbols and verify the just-closed 3m candle has arrived.
+    """
+    now = _now_ist()
+    curr_3m_time = now.replace(minute=(now.minute // 3) * 3, second=0, microsecond=0)
+    expected_closed_3m = curr_3m_time - timedelta(minutes=3)
+
+    unique_syms = [s for s in dict.fromkeys(matched_symbols) if s in universe]
+    refreshed = {}
+    if not unique_syms:
+        return refreshed
+
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        futures = {
+            executor.submit(
+                fetch_symbol_data,
+                kite,
+                sym,
+                universe[sym],
+                quotes_map.get(sym, {}),
+                need_15m,
+                need_day,
+                expected_closed_3m,
+            ): sym
+            for sym in unique_syms
+        }
+        for future in as_completed(futures):
+            sym = futures[future]
+            try:
+                data = future.result()
+                if data and data.get("3m") is not None:
+                    refreshed[sym] = data
+            except Exception:
+                pass
+    return refreshed
