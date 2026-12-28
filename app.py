@@ -4,7 +4,9 @@ from datetime import datetime, time as dt_time, timedelta
 from urllib.parse import parse_qs, urlparse
 import html
 import re
+import threading
 import time
+from contextlib import nullcontext
 
 try:
     from zoneinfo import ZoneInfo
@@ -36,6 +38,87 @@ def now_ist() -> datetime:
 def log_with_time(msg: str):
     now_str = now_ist().strftime("%H:%M:%S.%f")[:-3]
     print(f"[{now_str}] {msg}", flush=True)
+
+
+class ScanState:
+    """Scan results shared by the background thread and every browser tab."""
+
+    def __init__(self):
+        self.market_data = None
+        self.quotes_map = {}
+        self.raw_results = None
+        self.option_results = None
+        self.loaded_level = {"15m": False, "day": False, "direction": None}
+        self.last_auto_bucket = None
+        self.last_scan_time = None
+        self.orb_levels = {}
+        self.orb_cache_date = None
+        self.auto_run = True
+        self.token = ""
+        self.data_key = None
+        self.lock = threading.RLock()
+
+
+@st.cache_resource
+def get_scan_state() -> ScanState:
+    return ScanState()
+
+
+def get_background_token(S: ScanState) -> str:
+    """Token for the background thread: set at login, else the saved token file."""
+    if S.token:
+        return S.token
+    try:
+        tok = config.get_access_token()
+    except Exception:
+        tok = ""
+    return str(tok or getattr(config, "ACCESS_TOKEN", "") or "").strip()
+
+
+def _background_loop(S: ScanState):
+    log_with_time("Background scanner thread started")
+    while True:
+        try:
+            time.sleep(1)
+            if not S.auto_run:
+                continue
+            now = now_ist()
+            ids = get_scheduled_scanner_ids(now)
+            if not ids:
+                continue
+            token = get_background_token(S)
+            if not token:
+                continue
+            bucket = get_current_3m_bucket(now)
+            secs_in_bucket = (now.minute % 3) * 60 + now.second
+            if secs_in_bucket >= TRIGGER_SECOND and S.last_auto_bucket != bucket:
+                S.last_auto_bucket = bucket
+                with S.lock:
+                    execute_scan_cycle(
+                        ids, force_refresh=False, S=S, ui=False, token=token
+                    )
+        except Exception as e:
+            log_with_time(f"BACKGROUND SCAN ERROR: {e}")
+            time.sleep(5)
+
+
+def ensure_background_scanner() -> ScanState:
+    S = get_scan_state()
+    alive = any(
+        t.name == "nfo-bg-scanner" and t.is_alive() for t in threading.enumerate()
+    )
+    if not alive:
+        threading.Thread(
+            target=_background_loop, args=(S,), name="nfo-bg-scanner", daemon=True
+        ).start()
+    return S
+
+
+def _notify(ui: bool, kind: str, msg: str):
+    if ui:
+        getattr(st, kind)(msg)
+    else:
+        log_with_time(f"[{kind}] {msg}")
 
 
 def get_active_access_token() -> str:
@@ -71,6 +154,7 @@ def handle_zerodha_sidebar_login():
             )
             token = session_data["access_token"]
             st.session_state["kite_access_token"] = token
+            S.token = token
             config.save_access_token(token)
             config.ACCESS_TOKEN = token
             st.query_params.clear()
@@ -112,9 +196,11 @@ def handle_zerodha_sidebar_login():
                     )
                     new_token = data["access_token"]
                     st.session_state["kite_access_token"] = new_token
+                    S.token = new_token
                     config.save_access_token(new_token)
                     config.ACCESS_TOKEN = new_token
-                    st.cache_resource.clear()
+                    get_cached_live_engine.clear()
+                    get_client_and_universe.clear()
                     st.success("Access token updated!")
                     st.rerun()
                 except Exception as e:
@@ -240,13 +326,13 @@ def style_change_col(val):
     return ""
 
 
-def _cache_orb_levels(active_data: dict):
+def _cache_orb_levels(active_data: dict, S: ScanState):
     today_key = now_ist().strftime("%Y-%m-%d")
-    if st.session_state.get("orb_cache_date") != today_key:
-        st.session_state.orb_levels = {}
-        st.session_state.orb_cache_date = today_key
+    if S.orb_cache_date != today_key:
+        S.orb_levels = {}
+        S.orb_cache_date = today_key
 
-    orb_levels = st.session_state.orb_levels
+    orb_levels = S.orb_levels
     for sym, d in active_data.items():
         if sym in orb_levels:
             continue
@@ -264,11 +350,20 @@ def _cache_orb_levels(active_data: dict):
             d["orb_low"] = orb_levels[sym]["orb_low"]
 
 
-def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
-    access_token = get_active_access_token()
+def execute_scan_cycle(
+    target_scanner_ids: list,
+    force_refresh: bool = False,
+    S: ScanState = None,
+    ui: bool = True,
+    token: str = "",
+):
+    S = S or get_scan_state()
+    access_token = token or get_active_access_token()
     if not access_token:
-        st.error(
-            "Please generate or set a Zerodha Kite Access Token in the sidebar first."
+        _notify(
+            ui,
+            "error",
+            "Please generate or set a Zerodha Kite Access Token in the sidebar first.",
         )
         return
 
@@ -278,37 +373,44 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
     live_engine = get_cached_live_engine(access_token)
     direction = get_selected_direction(target_scanner_ids)
 
+    # A new day or a new token must start from fresh data, not the last session's
+    if S.data_key != (today_key, access_token):
+        S.data_key = (today_key, access_token)
+        S.market_data = None
+        S.raw_results = None
+        S.option_results = None
+
     need_15m = any(
         sc_id in (1, 2, 3, 4, 5, 6, 7, 8) for sc_id in target_scanner_ids
     )
     need_day = any(sc_id in (7, 8) for sc_id in target_scanner_ids)
 
-    if st.session_state.market_data is None or force_refresh:
-        st.session_state.market_data = {}
-        st.session_state.loaded_level = {
+    if S.market_data is None or force_refresh:
+        S.market_data = {}
+        S.loaded_level = {
             "15m": False,
             "day": False,
             "direction": direction,
         }
 
-    need_upgrade_15m = need_15m and not st.session_state.loaded_level["15m"]
-    need_upgrade_day = need_day and not st.session_state.loaded_level["day"]
+    need_upgrade_15m = need_15m and not S.loaded_level["15m"]
+    need_upgrade_day = need_day and not S.loaded_level["day"]
 
     if (
-        not st.session_state.market_data
+        not S.market_data
         and not force_refresh
         and live_engine.market_data
     ):
         with live_engine.lock:
-            st.session_state.market_data = dict(live_engine.market_data)
-            st.session_state.loaded_level = {
+            S.market_data = dict(live_engine.market_data)
+            S.loaded_level = {
                 "15m": any(
                     d.get("15m") is not None
-                    for d in st.session_state.market_data.values()
+                    for d in S.market_data.values()
                 ),
                 "day": any(
                     d.get("day") is not None
-                    for d in st.session_state.market_data.values()
+                    for d in S.market_data.values()
                 ),
                 "direction": "ALL",
             }
@@ -316,14 +418,14 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
     missing_universe = {
         sym: tok
         for sym, tok in universe.items()
-        if sym not in st.session_state.market_data
+        if sym not in S.market_data
         or (
             need_upgrade_15m
-            and st.session_state.market_data[sym].get("15m") is None
+            and S.market_data[sym].get("15m") is None
         )
         or (
             need_upgrade_day
-            and st.session_state.market_data[sym].get("day") is None
+            and S.market_data[sym].get("day") is None
         )
     }
 
@@ -331,10 +433,12 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
         log_with_time(
             f"Fetching historical snapshot for {len(missing_universe)} symbols..."
         )
-        progress_bar = st.progress(0, text="Fetching F&O market data...")
+        progress_bar = (
+            st.progress(0, text="Fetching F&O market data...") if ui else None
+        )
 
         def update_progress(done, total, sym):
-            if total > 0 and (done % 5 == 0 or done == total):
+            if progress_bar is not None and total > 0 and (done % 5 == 0 or done == total):
                 progress_bar.progress(
                     done / total, text=f"Fetching {sym} ({done}/{total})..."
                 )
@@ -348,40 +452,45 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
             max_workers=30,
             progress_callback=update_progress,
         )
-        st.session_state.market_data.update(fetched_data)
-        st.session_state.loaded_level["15m"] = (
-            st.session_state.loaded_level["15m"] or need_15m
+        S.market_data.update(fetched_data)
+        S.loaded_level["15m"] = (
+            S.loaded_level["15m"] or need_15m
         )
-        st.session_state.loaded_level["day"] = (
-            st.session_state.loaded_level["day"] or need_day
+        S.loaded_level["day"] = (
+            S.loaded_level["day"] or need_day
         )
-        progress_bar.empty()
+        if progress_bar is not None:
+            progress_bar.empty()
         log_with_time(
-            f"Historical snapshot ready ({len(st.session_state.market_data)} stocks)."
+            f"Historical snapshot ready ({len(S.market_data)} stocks)."
         )
 
         if fetched_data:
             filtered_universe = {
                 sym: universe[sym]
-                for sym in st.session_state.market_data
+                for sym in S.market_data
                 if sym in universe
             }
             live_engine.update_universe(
-                filtered_universe, st.session_state.market_data
+                filtered_universe, S.market_data
             )
 
-    if not st.session_state.market_data:
-        st.info("No NFO stocks matched the pre-filter criteria.")
+    if not S.market_data:
+        _notify(ui, "info", "No NFO stocks matched the pre-filter criteria.")
         return
 
-    with st.spinner("Scanning NFO stocks & filtering Option Chain..."):
+    with (
+        st.spinner("Scanning NFO stocks & filtering Option Chain...")
+        if ui
+        else nullcontext()
+    ):
         live_snapshot = live_engine.get_snapshot()
         active_data = (
-            live_snapshot if live_snapshot else st.session_state.market_data
+            live_snapshot if live_snapshot else S.market_data
         )
 
         if now_ist().time() >= dt_time(9, 30):
-            _cache_orb_levels(active_data)
+            _cache_orb_levels(active_data, S)
 
         sample_sym = next(iter(active_data), None)
         if sample_sym:
@@ -393,7 +502,7 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
             f"[App Run] Live snapshot stocks: {len(active_data)} | Sample: {sample_info}"
         )
 
-        st.session_state.quotes_map = {
+        S.quotes_map = {
             sym: {
                 "ltp": d.get("ltp", 0.0),
                 "pct_change": d.get("pct_change", 0.0),
@@ -412,7 +521,7 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
             res
             for res in initial_matches
             if float(
-                st.session_state.quotes_map.get(res["Symbol"], {}).get("ltp")
+                S.quotes_map.get(res["Symbol"], {}).get("ltp")
                 or res.get("LTP", 0.0)
             )
             > data_engine.MIN_LTP_GATE
@@ -430,7 +539,7 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
                 kite=kite,
                 matched_symbols=matched_syms,
                 universe=universe,
-                quotes_map=st.session_state.quotes_map,
+                quotes_map=S.quotes_map,
                 need_15m=need_15m,
                 need_day=need_day,
                 max_workers=5,
@@ -439,44 +548,44 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
             if refreshed_data:
                 live_engine.sync_official_candles(refreshed_data)
                 if now_ist().time() >= dt_time(9, 30):
-                    _cache_orb_levels(refreshed_data)
+                    _cache_orb_levels(refreshed_data, S)
 
                 verified_matches = scanner_engine.run_all_scanners(
                     refreshed_data,
                     selected_ids=target_scanner_ids,
                 )
-                st.session_state.raw_results = [
+                S.raw_results = [
                     res
                     for res in verified_matches
                     if float(
-                        st.session_state.quotes_map.get(res["Symbol"], {}).get("ltp")
+                        S.quotes_map.get(res["Symbol"], {}).get("ltp")
                         or res.get("LTP", 0.0)
                     )
                     > data_engine.MIN_LTP_GATE
                 ]
             else:
-                st.session_state.raw_results = []
+                S.raw_results = []
                 log_with_time(
                     "Historical re-verification returned empty or candle not ready. Skipping alerts."
                 )
         else:
-            st.session_state.raw_results = []
+            S.raw_results = []
 
-        st.session_state.last_scan_time = now_ist().strftime("%H:%M:%S")
+        S.last_scan_time = now_ist().strftime("%H:%M:%S")
         log_with_time(
-            f"Scanner finished. Matches found: {len(st.session_state.raw_results)}"
+            f"Scanner finished. Matches found: {len(S.raw_results)}"
         )
 
-        if st.session_state.raw_results:
+        if S.raw_results:
             enriched_results = []
-            for res in st.session_state.raw_results:
+            for res in S.raw_results:
                 sym = res["Symbol"]
-                q_info = st.session_state.quotes_map.get(sym, {})
+                q_info = S.quotes_map.get(sym, {})
                 res_copy = dict(res)
                 res_copy["LTP"] = q_info.get("ltp", res["LTP"])
                 enriched_results.append(res_copy)
 
-            st.session_state.option_results, underlying_depth = (
+            S.option_results, underlying_depth = (
                 option_chain.fetch_and_filter_options(
                     kite=kite,
                     scanner_results=enriched_results,
@@ -487,23 +596,23 @@ def execute_scan_cycle(target_scanner_ids: list, force_refresh: bool = False):
                 )
             )
             for sym, u_depth in underlying_depth.items():
-                if sym not in st.session_state.quotes_map:
-                    st.session_state.quotes_map[sym] = {}
-                st.session_state.quotes_map[sym]["bid_qty"] = u_depth.get("bid_qty", 0)
-                st.session_state.quotes_map[sym]["offer_qty"] = u_depth.get("offer_qty", 0)
+                if sym not in S.quotes_map:
+                    S.quotes_map[sym] = {}
+                S.quotes_map[sym]["bid_qty"] = u_depth.get("bid_qty", 0)
+                S.quotes_map[sym]["offer_qty"] = u_depth.get("offer_qty", 0)
                 if u_depth.get("ltp"):
-                    st.session_state.quotes_map[sym]["ltp"] = u_depth["ltp"]
+                    S.quotes_map[sym]["ltp"] = u_depth["ltp"]
 
             log_with_time(
-                f"Option Chain filter finished. Valid strikes: {len(st.session_state.option_results)}"
+                f"Option Chain filter finished. Valid strikes: {len(S.option_results)}"
             )
             telegram_engine.format_and_send_telegram_alerts(
-                st.session_state.raw_results,
-                st.session_state.quotes_map,
-                st.session_state.option_results,
+                S.raw_results,
+                S.quotes_map,
+                S.option_results,
             )
         else:
-            st.session_state.option_results = []
+            S.option_results = []
 
 
 for key, default in [
@@ -522,10 +631,12 @@ for key, default in [
     if key not in st.session_state:
         st.session_state[key] = default
 
+S = ensure_background_scanner()
 handle_zerodha_sidebar_login()
 
 st.sidebar.header("Auto-Run Scheduler (IST)")
 auto_run_enabled = st.sidebar.toggle("Enable Auto-Run (3m Candles)", value=True)
+S.auto_run = auto_run_enabled
 now_dt = now_ist()
 scheduled_ids = get_scheduled_scanner_ids(now_dt)
 
@@ -540,8 +651,8 @@ if auto_run_enabled:
         st.sidebar.info(f"Active Window Scanners: {scheduled_ids}")
     else:
         st.sidebar.warning("Outside Scheduled Window (09:30 - 15:00 IST)")
-    if st.session_state.last_scan_time:
-        st.sidebar.caption(f"Last Scan (IST): **{st.session_state.last_scan_time}**")
+    if S.last_scan_time:
+        st.sidebar.caption(f"Last Scan (IST): **{S.last_scan_time}**")
 
 st.sidebar.divider()
 st.sidebar.header("Manual Scanners")
@@ -568,7 +679,7 @@ with col3:
     if auto_run_enabled:
         next_trigger = get_next_3m_trigger_time(now_dt)
         st.caption(
-            f"Auto-Run Active | Next 3m Scan at **{next_trigger.strftime('%H:%M:%S')} IST**"
+            f"Background Auto-Run Active | Next 3m Scan at **{next_trigger.strftime('%H:%M:%S')} IST**"
         )
 
 if run_clicked or refresh_clicked:
@@ -581,31 +692,23 @@ if run_clicked or refresh_clicked:
         st.warning("Select at least one scanner from the left sidebar.")
     else:
         try:
-            execute_scan_cycle(ids_to_run, force_refresh=refresh_clicked)
+            with S.lock:
+                execute_scan_cycle(
+                    ids_to_run, force_refresh=refresh_clicked, S=S, ui=True
+                )
         except Exception as e:
             log_with_time(f"ERROR: {e}")
             st.error(f"Error: {e}")
 
-elif auto_run_enabled and scheduled_ids:
-    current_bucket = get_current_3m_bucket(now_dt)
-    secs_in_bucket = (now_dt.minute % 3) * 60 + now_dt.second
-    if (
-        secs_in_bucket >= TRIGGER_SECOND
-        and st.session_state.last_auto_bucket != current_bucket
-    ):
-        st.session_state.last_auto_bucket = current_bucket
-        try:
-            execute_scan_cycle(scheduled_ids, force_refresh=False)
-        except Exception as e:
-            log_with_time(f"AUTO-RUN ERROR: {e}")
-            st.error(f"Auto-Run Error: {e}")
+# Auto-run scans now happen in the background thread (ensure_background_scanner),
+# so they keep running even when no browser is open.
 
-if st.session_state.raw_results is not None:
+if S.raw_results is not None:
     st.subheader("Matched NFO Stocks")
-    if len(st.session_state.raw_results) > 0:
+    if len(S.raw_results) > 0:
         df_display = build_display_table(
-            st.session_state.raw_results,
-            st.session_state.quotes_map,
+            S.raw_results,
+            S.quotes_map,
         )
         styled_df = df_display.style.map(style_change_col, subset=["Change %"])
         st.dataframe(styled_df, use_container_width=True, hide_index=True)
@@ -613,8 +716,8 @@ if st.session_state.raw_results is not None:
         st.subheader(
             "Filtered Option Strikes (OI > 600 | Vol > 600 | Spread < 2%)"
         )
-        if st.session_state.option_results:
-            df_opts = build_option_table(st.session_state.option_results)
+        if S.option_results:
+            df_opts = build_option_table(S.option_results)
             st.dataframe(df_opts, use_container_width=True, hide_index=True)
         else:
             st.info(
